@@ -41,10 +41,15 @@ struct State {
     revision: u64,
 }
 
+/// A history entry: the state to restore, its byte cost, and the first line it changes.
+type Snapshot = (State, usize, usize);
+
 pub struct Document {
     state: State,
-    undo: VecDeque<(State, usize)>,
-    redo: Vec<(State, usize)>,
+    undo: VecDeque<Snapshot>,
+    redo: Vec<Snapshot>,
+    /// Recent text changes as (from revision, to revision, first changed line).
+    changes: VecDeque<(u64, u64, usize)>,
     undo_cost: usize,
     saved: u64,
     sequence: u64,
@@ -63,6 +68,7 @@ impl Document {
             },
             undo: VecDeque::new(),
             redo: Vec::new(),
+            changes: VecDeque::new(),
             undo_cost: 0,
             saved: 0,
             sequence: 0,
@@ -86,6 +92,30 @@ impl Document {
     }
     pub fn dirty(&self) -> bool {
         self.saved != self.revision()
+    }
+
+    /// The first line that may differ from `revision`, if recent history covers it.
+    pub fn changed_line_since(&self, revision: u64) -> Option<usize> {
+        let mut current = self.revision();
+        let mut first = usize::MAX;
+        for &(from, to, line) in self.changes.iter().rev() {
+            if current == revision {
+                break;
+            }
+            if to != current {
+                return None;
+            }
+            first = first.min(line);
+            current = from;
+        }
+        (current == revision).then_some(first)
+    }
+
+    fn record_change(&mut self, from: u64, line: usize) {
+        if self.changes.len() == 64 {
+            self.changes.pop_front();
+        }
+        self.changes.push_back((from, self.revision(), line));
     }
 
     pub fn mark_saved(&mut self) {
@@ -250,16 +280,19 @@ impl Document {
                 previous == action && now.duration_since(time) < Duration::from_millis(750)
             });
         let cost = self.text().slice(range.clone()).len_bytes() + value.len();
+        let line = self.text().char_to_line(range.start);
+        let from = self.revision();
         if merge {
-            if let Some((_, previous_cost)) = self.undo.back_mut() {
+            if let Some((_, previous_cost, first)) = self.undo.back_mut() {
                 *previous_cost += cost;
+                *first = (*first).min(line);
             }
         } else {
-            self.undo.push_back((self.state.clone(), cost));
+            self.undo.push_back((self.state.clone(), cost, line));
         }
         self.undo_cost += cost;
         while self.undo.len() > 1 && (self.undo.len() > 128 || self.undo_cost > HISTORY_BYTES) {
-            if let Some((_, cost)) = self.undo.pop_front() {
+            if let Some((_, cost, _)) = self.undo.pop_front() {
                 self.undo_cost -= cost;
             }
         }
@@ -290,6 +323,7 @@ impl Document {
         };
         self.sequence += 1;
         self.state.revision = self.sequence;
+        self.record_change(from, line);
         self.group = group.then_some((action, now));
         true
     }
@@ -322,10 +356,12 @@ impl Document {
 
     pub fn undo(&mut self) -> bool {
         self.group = None;
-        if let Some((state, cost)) = self.undo.pop_back() {
+        if let Some((state, cost, line)) = self.undo.pop_back() {
+            let from = self.revision();
             self.undo_cost -= cost;
             self.redo
-                .push((std::mem::replace(&mut self.state, state), cost));
+                .push((std::mem::replace(&mut self.state, state), cost, line));
+            self.record_change(from, line);
             return true;
         }
         false
@@ -333,10 +369,12 @@ impl Document {
 
     pub fn redo(&mut self) -> bool {
         self.group = None;
-        if let Some((state, cost)) = self.redo.pop() {
+        if let Some((state, cost, line)) = self.redo.pop() {
+            let from = self.revision();
             self.undo_cost += cost;
             self.undo
-                .push_back((std::mem::replace(&mut self.state, state), cost));
+                .push_back((std::mem::replace(&mut self.state, state), cost, line));
+            self.record_change(from, line);
             return true;
         }
         false
@@ -477,6 +515,30 @@ mod tests {
             assert_eq!(doc.step(end, false), start, "backward at {end}");
             start = end;
         }
+    }
+
+    #[test]
+    fn change_log_reports_the_first_changed_line() {
+        let mut doc = document("a\nb\nc\nd\n");
+        let start = doc.revision();
+        doc.goto(3, 1);
+        doc.insert("x", Edit::Typing);
+        let typed = doc.revision();
+        assert_eq!(doc.changed_line_since(start), Some(2));
+        assert_eq!(doc.changed_line_since(typed), Some(usize::MAX));
+        doc.goto(2, 2);
+        doc.delete(true);
+        assert_eq!(doc.changed_line_since(typed), Some(1));
+        assert_eq!(doc.changed_line_since(start), Some(1));
+        let joined = doc.revision();
+        doc.undo();
+        assert_eq!(doc.changed_line_since(joined), Some(1));
+        assert_eq!(doc.changed_line_since(start), Some(1));
+        assert_eq!(doc.changed_line_since(9_999), None);
+        for _ in 0..80 {
+            doc.insert("y", Edit::Atomic);
+        }
+        assert_eq!(doc.changed_line_since(start), None);
     }
 
     #[test]

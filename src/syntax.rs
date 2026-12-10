@@ -1,6 +1,11 @@
 use crate::{config::Theme, document::Document};
 use ratatui::style::Color;
-use std::{collections::HashMap, ops::Range, path::Path, sync::OnceLock};
+use std::{
+    collections::{BTreeMap, HashMap},
+    ops::Range,
+    path::Path,
+    sync::OnceLock,
+};
 use syntect::{
     highlighting::{HighlightState, Highlighter, RangedHighlightIterator, ThemeSet},
     parsing::{ParseState, SyntaxSet},
@@ -16,9 +21,9 @@ pub type Spans = Vec<(Range<usize>, Color)>;
 pub struct Syntax {
     id: Option<usize>,
     ready: bool,
-    state: Option<(usize, ParseState, HighlightState)>,
     cache: HashMap<usize, Spans>,
-    checkpoints: std::collections::BTreeMap<usize, (ParseState, HighlightState)>,
+    /// Parser states at the start of lines: every 64th line and recently parsed lines.
+    states: BTreeMap<usize, (ParseState, HighlightState)>,
     key: Option<(u64, bool)>,
 }
 
@@ -42,9 +47,18 @@ impl Syntax {
         let light = theme == Theme::Light;
         let key = Some((document.revision(), light));
         if self.key != key {
-            self.cache.clear();
-            self.checkpoints.clear();
-            self.state = None;
+            // An edit only affects its first changed line and the lines after it.
+            let edited = self
+                .key
+                .filter(|&(_, was_light)| was_light == light)
+                .and_then(|(revision, _)| document.changed_line_since(revision));
+            if let Some(line) = edited {
+                self.cache.retain(|&cached, _| cached < line);
+                self.states.split_off(&line.saturating_add(1));
+            } else {
+                self.cache.clear();
+                self.states.clear();
+            }
             self.key = key;
         }
         if (top..=bottom).all(|line| self.cache.contains_key(&line)) {
@@ -110,10 +124,12 @@ impl Syntax {
             "base16-ocean.dark"
         }];
         let highlighter = Highlighter::new(theme);
+        let missing = (top..=bottom)
+            .find(|line| !self.cache.contains_key(line))
+            .unwrap_or(top);
         let first = top.saturating_sub(96);
-        let checkpoint = self.checkpoints.range(first..=top).next_back();
-        let fallback = || {
-            checkpoint.map_or_else(
+        let (start, mut parser, mut state) =
+            self.states.range(first..=missing).next_back().map_or_else(
                 || {
                     (
                         first,
@@ -122,18 +138,11 @@ impl Syntax {
                     )
                 },
                 |(&line, (parser, state))| (line, parser.clone(), state.clone()),
-            )
-        };
-        let (start, mut parser, mut state) = self
-            .state
-            .take()
-            .filter(|(next, _, _)| (first..=top).contains(next))
-            .unwrap_or_else(fallback);
+            );
         let foreground = theme.settings.foreground;
         for line in start..=bottom {
-            if line % 64 == 0 && self.checkpoints.len() < 128 {
-                self.checkpoints
-                    .insert(line, (parser.clone(), state.clone()));
+            if line % 64 == 0 || line >= top {
+                self.states.insert(line, (parser.clone(), state.clone()));
             }
             let slice = document.text().line(line);
             let mut spans = Vec::new();
@@ -160,7 +169,14 @@ impl Syntax {
                 self.cache.insert(line, spans);
             }
         }
-        self.state = Some((bottom + 1, parser, state));
+        self.states.insert(bottom + 1, (parser, state));
+        if self.states.len() > 1024 {
+            // Keep the visible window and at most about a thousand checkpoints near it.
+            let window = top..=bottom + 1;
+            let near = top.saturating_sub(32_768)..=bottom + 32_768;
+            self.states
+                .retain(|line, _| window.contains(line) || (line % 64 == 0 && near.contains(line)));
+        }
     }
 
     pub fn line(&self, line: usize) -> &[(Range<usize>, Color)] {
@@ -245,6 +261,7 @@ pub fn config_spans(line: &str, light: bool) -> Spans {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::document::Edit;
     use ropey::Rope;
 
     #[test]
@@ -257,6 +274,56 @@ mod tests {
             let mut syntax = Syntax::default();
             syntax.prepare(&doc, Some(Path::new(path)), 0, 0, Theme::Dark);
             assert!(syntax.line(0).len() >= 2, "{path}");
+        }
+    }
+
+    fn scrolled(doc: &Document, until: usize) -> Syntax {
+        let mut syntax = Syntax::default();
+        for top in (0..=until).step_by(40) {
+            syntax.prepare(doc, Some(Path::new("main.rs")), top, top + 39, Theme::Dark);
+        }
+        syntax
+    }
+
+    #[test]
+    fn edits_keep_context_from_a_distant_block_comment() {
+        let text = format!("/*\n{}*/\nfn main() {{}}\n", "let value = 1;\n".repeat(200));
+        let mut doc = Document::new(Rope::from_str(&text), false, false);
+        let mut syntax = scrolled(&doc, 120);
+        let comment = syntax.line(1).to_vec();
+        assert_eq!(comment.len(), 1);
+        assert_eq!(syntax.line(150)[0].1, comment[0].1);
+        doc.goto(151, 1);
+        doc.insert("y", Edit::Typing);
+        syntax.prepare(&doc, Some(Path::new("main.rs")), 120, 159, Theme::Dark);
+        assert_eq!(syntax.line(150).len(), 1, "{:?}", syntax.line(150));
+        assert_eq!(syntax.line(150)[0].1, comment[0].1);
+    }
+
+    #[test]
+    fn incremental_highlighting_matches_a_full_parse() {
+        let source = include_str!("syntax.rs").repeat(3);
+        let mut doc = Document::new(Rope::from_str(&source), false, false);
+        let mut syntax = scrolled(&doc, 200);
+        let (top, bottom) = (200, 239);
+        for (line, column, text) in [(210, 1, "\""), (205, 5, "x"), (230, 1, "\n// c\n")] {
+            doc.goto(line, column);
+            doc.insert(text, Edit::Atomic);
+            syntax.prepare(&doc, Some(Path::new("main.rs")), top, bottom, Theme::Dark);
+            let fresh = scrolled(&doc, 200);
+            for row in top..=bottom {
+                assert_eq!(
+                    syntax.line(row),
+                    fresh.line(row),
+                    "line {row} after {text:?}"
+                );
+            }
+        }
+        doc.undo();
+        syntax.prepare(&doc, Some(Path::new("main.rs")), top, bottom, Theme::Dark);
+        let fresh = scrolled(&doc, 200);
+        for row in top..=bottom {
+            assert_eq!(syntax.line(row), fresh.line(row), "line {row} after undo");
         }
     }
 
