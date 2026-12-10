@@ -26,6 +26,20 @@ struct Stamp {
     changed: (i64, i64),
 }
 
+impl Stamp {
+    /// Whether the last change is within the coarsest common timestamp resolution, two
+    /// seconds on FAT, so another write now could leave the same times.
+    fn recent(self) -> bool {
+        let Ok(now) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) else {
+            return true;
+        };
+        let now = (now.as_secs() as i64, i64::from(now.subsec_nanos()));
+        let (seconds, nanoseconds) = self.changed;
+        let elapsed = (now.0 - seconds) * 1_000_000_000 + (now.1 - nanoseconds);
+        elapsed < 3_000_000_000
+    }
+}
+
 impl From<&Metadata> for Stamp {
     fn from(meta: &Metadata) -> Self {
         Self {
@@ -323,8 +337,9 @@ pub fn save(doc: &mut Document, location: &mut Location) -> io::Result<Save> {
         copy_metadata(&source, temp.as_file(), &meta)?;
     }
     temp.as_file().sync_all()?;
-    // The final check before replacement stays cheap to keep the race window short.
-    location.validate(doc, false)?;
+    // The final check compares bytes again only when a write since the first check could
+    // share the recorded timestamps. Otherwise any write changes the stamp.
+    location.validate(doc, location.original.is_some_and(|stamp| stamp.recent()))?;
     let file = if location.original.is_some() {
         temp.persist(&location.target)?
     } else {
@@ -545,6 +560,22 @@ mod tests {
         let error = save(&mut doc, &mut location).err().unwrap();
         assert!(error.to_string().contains("changed on disk"), "{error}");
         assert_eq!(fs::read_to_string(&path).unwrap(), "external\n");
+    }
+
+    #[test]
+    fn only_recently_changed_files_get_a_second_comparison() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("file");
+        fs::write(&path, "text").unwrap();
+        let mut stamp = Stamp::from(&fs::metadata(&path).unwrap());
+        assert!(stamp.recent());
+        stamp.changed.0 -= 10;
+        assert!(!stamp.recent());
+        stamp.changed.0 += 3_600;
+        assert!(
+            stamp.recent(),
+            "a change time in the future is treated as recent"
+        );
     }
 
     #[test]
