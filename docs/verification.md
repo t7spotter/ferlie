@@ -7,7 +7,7 @@ Verified on December 10, 2026, on Linux x86_64 (Intel Xeon Gold 6230R, four expo
 | Check | Result |
 | --- | --- |
 | Formatting and Clippy | Passed with warnings treated as errors for Linux, `aarch64-apple-darwin`, and `x86_64-apple-darwin`, including test code |
-| Rust tests | 45 passed locally on Rust 1.100.1 and on Rust 1.88.0. 43 passed on each macOS runner, where the Linux extended-attribute test does not apply. New tests cover the update state and retry rules, version and package-manager rules, Replace All caret mapping, incremental highlighting against a full parse, a block comment opened 150 lines above an edit, the long-line index and wrapped-row columns against full scans, the scrollbar decision against a full-width layout, metadata-only conflicts, hidden same-size changes, umask and private-file permissions, unknown settings, and every byte value in the binary check. Unit tests use default settings instead of the user's configuration |
+| Rust tests | 45 passed locally on Rust 1.100.1 and on Rust 1.88.0. 44 passed on each macOS runner, where the Linux extended-attribute test does not apply. New tests cover the update state and retry rules, version and package-manager rules, Replace All caret mapping, incremental highlighting against a full parse, a block comment opened 150 lines above an edit, the long-line index and wrapped-row columns against full scans, the scrollbar decision against a full-width layout, metadata-only conflicts, hidden same-size changes, umask and private-file permissions, unknown settings, and every byte value in the binary check. Unit tests use default settings instead of the user's configuration |
 | Real PTY interaction | 29 tests. Locally as root, 28 passed and one that needs an unprivileged user was skipped. Locally as `nobody` and on both macOS runners, all 29 passed. Added coverage: terminal hangup with and without SIGHUP, a 600-key input burst, background release checks, offline, missing curl, hanging and slow requests, hourly retries after short sessions, concurrent editors, release requests ending with quit, SIGTERM, and hangup, damaged, symbolic-link, and unwritable state, opt-outs, a Homebrew-style copy, an unwritable install folder, Backspace sending ^H, and an unwritable file folder |
 | Installer | 7 passed locally as root and as `nobody`, and on every CI runner |
 | OpenSSH loopback | A private `sshd` on 127.0.0.1 ran the editor through `ssh -tt`. After the SSH client was killed with unsaved text, the editor exited and wrote a recovery draft in every run, including runs of the final binary. The 0.5.0 binary kept running with no draft |
@@ -22,31 +22,32 @@ Both binaries were measured on the same idle machine. Load averages stayed betwe
 
 | Measurement | 0.5.0 | Unreleased |
 | --- | ---: | ---: |
-| Stripped release binary | 4,980,088 bytes | 4,381,320 bytes (−12.0%) |
-| Startup, plain text | 10–11 ms | 6–8 ms |
-| Startup, plain text, real GitHub request | 59–71 ms (one 866 ms outlier) | 5–7 ms |
-| Startup, plain text, blackholed network | 2,019–2,021 ms | 5–7 ms |
-| Startup, plain text, release check taking 2 s | 2,011–2,013 ms | 6–7 ms |
-| Startup, 49-byte Rust source | 50–51 ms | 44–49 ms |
-| Startup, 50 MiB file | 169–174 ms | 132–138 ms |
-| Startup, 8 MiB single-line file | 60–62 ms | 49–55 ms |
-| Startup, `.log` or extensionless file | 10–15 ms | 13–15 ms |
-| Typing in a small file | 0.81–0.82 ms | 0.86–0.90 ms |
-| Typing at the end of a 50 MiB file | 1.47–1.51 ms | 1.36–1.62 ms |
-| CPU per keystroke at the end of a 50 MiB file | 1.60–1.70 ms | 1.67–1.73 ms |
-| Typing at the end of an 8 MiB non-ASCII line | 1,061–1,076 ms | 270 ms |
-| Left Arrow on an 8 MiB non-ASCII line | 1,083–1,087 ms | 0.9–1.4 ms |
-| Typing at the end of a 900 KB wrapped line | 67–71 ms | 33–34 ms |
-| Typing at the end of a 300 KB wrapped non-ASCII line | 30–34 ms | 18 ms |
-| Left Arrow on a 300 KB wrapped non-ASCII line | 4.4–4.8 ms | 1.7–1.8 ms |
-| Typing at the top of a 19,000-line Rust file | 6.5–7.7 ms | 6.8–7.7 ms |
-| Typing at the end of a 19,000-line Rust file | 28 ms | 1.7 ms |
-| Wheel scrolling a 50 MiB file | 1.2–1.3 ms | 1.2–1.5 ms |
-| Edit and save, 50 MiB file | 425–427 ms | 450–492 ms |
-| First-frame memory, small file / 50 MiB file | 4.9 / 62.1 MiB | 4.6 / 61.8 MiB |
-| Idle CPU over 5 and 10 seconds | 0.00–0.01 s | 0.00–0.01 s |
+| Stripped release binary | 4,980,088 bytes | 4,381,120 bytes (−12.0%) |
+| Startup, plain text | 9–10 ms | 6–9 ms |
+| Startup, plain text, real GitHub request | 58–66 ms (one 695 ms outlier) | 5–7 ms |
+| Startup, plain text, blackholed network | 2,018–2,021 ms | 5–6 ms |
+| Startup, plain text, release check taking 2 s | 2,011–2,012 ms | 7–8 ms |
+| Startup, 49-byte Rust source | 51–56 ms | 43–46 ms |
+| Startup, 50 MiB file | 185–198 ms | 143–161 ms |
+| Startup, 8 MiB single-line file | 56–59 ms | 51–55 ms |
+| Startup, `.log` or extensionless file | 10–13 ms | 14–16 ms |
+| Typing in a small file | 0.68–0.79 ms | 0.75–0.80 ms |
+| Typing at the end of a 50 MiB file | 1.64–1.85 ms | 1.50–1.75 ms |
+| CPU per keystroke at the end of a 50 MiB file | 1.63–1.67 ms | 1.53–1.70 ms |
+| Typing at the end of an 8 MiB non-ASCII line | 1,091–1,105 ms | 270–276 ms |
+| Left Arrow on an 8 MiB non-ASCII line | 1,054–1,077 ms | 1.3 ms |
+| Typing at the end of a 900 KB wrapped line | 65–67 ms | 33–36 ms |
+| Typing at the end of a 300 KB wrapped non-ASCII line | 32–34 ms | 19–20 ms |
+| Left Arrow on a 300 KB wrapped non-ASCII line | 3.6–4.9 ms | 1.5–1.9 ms |
+| Typing at the top of a 19,000-line Rust file | 5.8–6.3 ms | 6.3–7.3 ms |
+| Typing at the end of a 19,000-line Rust file | 29 ms | 1.7 ms |
+| Wheel scrolling a 50 MiB file | 1.5–1.7 ms | 1.5–2.3 ms |
+| Edit and save, small file (11 runs per round) | 20–30 ms | 20–22 ms |
+| Edit and save, 50 MiB file (7 runs per round) | 364–439 ms | 409–416 ms |
+| First-frame memory, small file / 50 MiB file | 4.9 / 62.0 MiB | 4.6 / 61.8 MiB |
+| Idle CPU over 10 seconds | 0.01 s | 0.01 s |
 
-Saving a large file now reads it once more to compare it byte for byte with the text last read or written. That catches a same-size external change that coarse timestamps would hide, and costs about 25–65 ms for 50 MiB. Small-file save times varied by up to 3× between identical runs because of disk synchronization and showed no consistent difference. Typing on a long non-ASCII line still rebuilds that line's position index once per edit, which is the remaining 0.27 s.
+Saving now reads the file once more to compare it byte for byte with the text last read or written. That catches a same-size external change that coarse timestamps would hide. The read is usually served from the page cache, and save times stayed within run-to-run variation. Typing on a long non-ASCII line still rebuilds that line's position index once per edit, which is the remaining 0.27 s.
 
 ```sh
 cargo build --locked --release
