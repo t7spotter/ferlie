@@ -1,4 +1,5 @@
 /target/
+/docs/naming.md
 __pycache__/
 *.pyc
 .DS_Store

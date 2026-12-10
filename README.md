@@ -4,7 +4,40 @@ A small, mouse-friendly terminal editor for Linux and macOS. Open a file, click 
 
 ![Ferlie editing a service configuration in xterm](docs/editor.png)
 
-[Watch a real editing session](docs/editor.cast) · [Keyboard and terminal guide](docs/compatibility.md) · [Configuration](docs/configuration.md)
+[Watch a real editing session](docs/editor.cast) · [Keyboard and terminal guide](docs/compatibility.md) · [Configuration](docs/configuration.md) · [Build checks](https://github.com/t7spotter/ferlie/actions/workflows/ci.yml)
+
+## Install
+
+### Build from source
+
+Build from source while the repository is private and the first release is pending. You’ll need Rust 1.88 or newer and a GitHub CLI session with access to the repository.
+
+```sh
+gh repo clone t7spotter/ferlie
+cd ferlie
+cargo install --locked --path .
+ferlie --version
+```
+
+### Install a release binary
+
+The commands below will work once the repository is public and the first release is available. [GitHub Releases](https://github.com/t7spotter/ferlie/releases)
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/t7spotter/ferlie/main/install.sh | sh -s -- --repo t7spotter/ferlie
+```
+
+To inspect the installer and pin a version, use its release tag in both commands, as shown here for `v0.1.0`.
+
+```sh
+curl -fsSLo install.sh https://raw.githubusercontent.com/t7spotter/ferlie/v0.1.0/install.sh
+less install.sh
+sh install.sh --repo t7spotter/ferlie --version v0.1.0
+```
+
+The installer selects a Linux or macOS binary for x86_64 or ARM64, verifies its SHA-256 checksum, and installs it to `$XDG_BIN_HOME` or `~/.local/bin`. Pass `--bin-dir /your/bin` to choose another directory. To upgrade, rerun the installer. To uninstall, run `sh install.sh --uninstall` with the same `--bin-dir` if you supplied one. Config and recovery files stay in your user directories.
+
+## Everyday editing
 
 ```sh
 ferlie
@@ -14,26 +47,6 @@ ferlie first.txt second.txt
 ```
 
 Open a new path and press **Ctrl+S** to create the file. **File → Save as** writes a copy to a new path. Click **File**, **Edit**, or **View** for actions, or press **F10** and use the arrow keys to navigate the menus.
-
-## Install
-
-After the first public release, substitute the actual GitHub owner and repository in both places.
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/OWNER/REPOSITORY/main/install.sh | sh -s -- --repo OWNER/REPOSITORY
-```
-
-To inspect the installer and pin a version, download it from the version tag.
-
-```sh
-curl -fsSLo install.sh https://raw.githubusercontent.com/OWNER/REPOSITORY/v0.1.0/install.sh
-less install.sh
-sh install.sh --repo OWNER/REPOSITORY --version v0.1.0
-```
-
-The installer selects a Linux or macOS binary for x86_64 or ARM64, verifies its SHA-256 checksum, and installs it to `$XDG_BIN_HOME` or `~/.local/bin`. Pass `--bin-dir /your/bin` to choose another directory. To upgrade, rerun the installer. To uninstall, run `sh install.sh --uninstall` with the same `--bin-dir` if you supplied one. Config and recovery files stay in your user directories.
-
-## Everyday editing
 
 | Action | Shortcut |
 | --- | --- |
@@ -63,4 +76,4 @@ Python is used by the development test harness. The application is a standalone 
 
 [Architecture and file safety](docs/architecture.md) · [Verification](docs/verification.md) · [Release guide](docs/releasing.md) · [Changelog](CHANGELOG.md)
 
-MIT licensed. The name **Ferlie** comes from the Scots word for a wonder or marvel. [Name and availability checks](docs/naming.md)
+MIT licensed. The name **Ferlie** comes from the Scots word for a wonder or marvel.
