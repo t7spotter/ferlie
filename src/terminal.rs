@@ -126,10 +126,6 @@ impl Session {
 
     fn drive(&mut self, app: &mut App) -> Result<()> {
         let mut redraw = true;
-        // Parsed events can remain inside the event reader after the terminal is drained.
-        let mut pending = false;
-        // After input, the first quiet tick looks for such events once more.
-        let mut recheck = false;
         while !app.exiting {
             let signal = self._signals.caught.load(Ordering::Relaxed);
             if signal != 0 {
@@ -144,29 +140,19 @@ impl Session {
                 })?;
                 redraw = false;
             }
-            if !pending {
-                match wait_for_input(120) {
-                    Input::Closed => return Err("The terminal closed.".into()),
-                    Input::Ready => {}
-                    Input::Quiet => {
-                        // A resize can arrive before the terminal input source has registered
-                        // its signal handler. Check the dimensions so an idle screen catches up.
-                        let size = self.display.size()?;
-                        redraw = usize::from(size.width) != app.geo.width
-                            || usize::from(size.height) != app.geo.height;
-                        if !std::mem::take(&mut recheck) {
-                            continue;
-                        }
-                    }
-                }
+            if terminal_closed() {
+                return Err("The terminal closed.".into());
             }
-            // Input is waiting or already parsed, so a short check suffices. The reader
-            // busy-polls for sub-millisecond timeouts, so keep this short.
-            pending = event::poll(Duration::from_micros(100))?;
-            if !pending {
+            // The /dev/tty reader rounds its remaining time down to whole milliseconds and
+            // busy-polls the final fraction. The extra 100 µs lets the sleep absorb it.
+            if !event::poll(Duration::from_micros(120_100))? {
+                // A resize can arrive before the terminal input source has registered its
+                // signal handler. Check the dimensions so an idle screen catches up.
+                let size = self.display.size()?;
+                redraw = usize::from(size.width) != app.geo.width
+                    || usize::from(size.height) != app.geo.height;
                 continue;
             }
-            recheck = true;
             match event::read()? {
                 Event::Key(mut key) if key.kind != KeyEventKind::Release => {
                     if key.modifiers.contains(event::KeyModifiers::CONTROL) {
@@ -208,17 +194,10 @@ fn erase_character() -> Option<u8> {
         .then(|| settings.c_cc[libc::VERASE])
 }
 
-enum Input {
-    Ready,
-    Quiet,
-    Closed,
-}
-
-/// Sleeps until the terminal has input, closes, or the timeout passes. A hang-up is
-/// reported even when SIGHUP is blocked or sent to another process group. Signals such
-/// as SIGWINCH end the wait early. select is used because macOS poll does not support
-/// terminal devices.
-fn wait_for_input(milliseconds: libc::suseconds_t) -> Input {
+/// Reports a hung-up terminal without waiting, even when SIGHUP is blocked or sent to
+/// another process group. select is used because macOS poll does not support terminal
+/// devices. In raw mode a live terminal is readable only with bytes waiting.
+fn terminal_closed() -> bool {
     let descriptor = libc::STDIN_FILENO;
     // SAFETY: the set and timeout are initialized locally and outlive the calls.
     unsafe {
@@ -227,7 +206,7 @@ fn wait_for_input(milliseconds: libc::suseconds_t) -> Input {
         libc::FD_SET(descriptor, &mut readable);
         let mut timeout = libc::timeval {
             tv_sec: 0,
-            tv_usec: milliseconds * 1000,
+            tv_usec: 0,
         };
         let ready = libc::select(
             descriptor + 1,
@@ -237,15 +216,10 @@ fn wait_for_input(milliseconds: libc::suseconds_t) -> Input {
             &mut timeout,
         );
         if ready <= 0 {
-            return Input::Quiet;
+            return false;
         }
-        // In raw mode a live terminal is readable only with bytes waiting.
         let mut waiting: libc::c_int = 0;
-        if libc::ioctl(descriptor, libc::FIONREAD, &mut waiting) != 0 || waiting == 0 {
-            Input::Closed
-        } else {
-            Input::Ready
-        }
+        libc::ioctl(descriptor, libc::FIONREAD, &mut waiting) != 0 || waiting == 0
     }
 }
 
