@@ -85,6 +85,12 @@ impl Syntax {
                             }
                             _ => None,
                         })
+                        .or_else(|| {
+                            // Shebangs and markers such as <?xml identify extensionless files.
+                            let first = document.text().line(0);
+                            let first: String = first.chars().take(256).collect();
+                            syntaxes.find_syntax_by_first_line(&first)
+                        })
                         .and_then(|syntax| {
                             syntaxes
                                 .syntaxes()
@@ -252,5 +258,21 @@ mod tests {
             syntax.prepare(&doc, Some(Path::new(path)), 0, 0, Theme::Dark);
             assert!(syntax.line(0).len() >= 2, "{path}");
         }
+    }
+
+    #[test]
+    fn shebang_identifies_extensionless_scripts() {
+        let doc = Document::new(
+            Rope::from_str("#!/usr/bin/env python3\ndef main():\n    return \"x\"\n"),
+            false,
+            false,
+        );
+        let mut syntax = Syntax::default();
+        syntax.prepare(&doc, Some(Path::new("deploy")), 0, 2, Theme::Dark);
+        assert!(!syntax.line(1).is_empty());
+        let plain = Document::new(Rope::from_str("just words\n"), false, false);
+        let mut syntax = Syntax::default();
+        syntax.prepare(&plain, Some(Path::new("README")), 0, 0, Theme::Dark);
+        assert!(syntax.line(0).is_empty());
     }
 }
