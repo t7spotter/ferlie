@@ -431,6 +431,15 @@ pub struct App {
 impl App {
     pub fn new(paths: Vec<PathBuf>, position: Option<(usize, usize)>) -> Result<Self> {
         let (config, status) = Config::load();
+        Self::with_config(paths, position, config, status)
+    }
+
+    pub fn with_config(
+        paths: Vec<PathBuf>,
+        position: Option<(usize, usize)>,
+        config: Config,
+        status: Option<String>,
+    ) -> Result<Self> {
         let mut app = Self {
             tabs: Vec::new(),
             active: 0,
@@ -794,9 +803,13 @@ impl App {
                         Some("Replacement would exceed the 128 MiB document limit.".into());
                     return;
                 }
+                let caret = tab.doc.text().char_to_byte(tab.doc.cursor());
+                let caret = replaced_offset(&self.search.text, query, replacement, caret);
                 let text = self.search.text.replace(query, replacement);
                 tab.doc
                     .replace(0..tab.doc.text().len_chars(), &text, Edit::Atomic);
+                let caret = tab.doc.text().byte_to_char(caret);
+                tab.doc.move_to(caret, false);
                 self.edited();
             }
             prompt.origin = self.tab().doc.selection();
@@ -1615,6 +1628,24 @@ impl App {
     }
 }
 
+/// Maps a byte offset through a literal replace-all. An offset inside a match
+/// moves to the start of its replacement.
+fn replaced_offset(text: &str, query: &str, replacement: &str, offset: usize) -> usize {
+    let (mut removed, mut added, mut target) = (0, 0, offset);
+    for (start, _) in text.match_indices(query) {
+        if start >= offset {
+            break;
+        }
+        if start + query.len() > offset {
+            target = start;
+            break;
+        }
+        removed += query.len();
+        added += replacement.len();
+    }
+    target - removed + added
+}
+
 fn drag_range(start: usize, end: usize, range: Range<usize>) -> (usize, usize) {
     if range.start < start {
         (end, range.start)
@@ -1631,5 +1662,47 @@ fn numbered_tab(key: KeyEvent) -> Option<usize> {
         KeyCode::Char(digit @ '1'..='9') => Some(digit as usize - '1' as usize),
         KeyCode::Char('0') => Some(9),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+
+    pub fn app(paths: Vec<PathBuf>) -> App {
+        App::with_config(paths, None, Config::default(), None).unwrap()
+    }
+
+    #[test]
+    fn replace_all_maps_offsets_through_each_replacement() {
+        let text = "foo a foo b foo";
+        assert_eq!(replaced_offset(text, "foo", "xy", 0), 0);
+        assert_eq!(replaced_offset(text, "foo", "xy", 5), 4);
+        assert_eq!(replaced_offset(text, "foo", "xy", 7), 5);
+        assert_eq!(replaced_offset(text, "foo", "xy", 15), 12);
+        assert_eq!(replaced_offset(text, "foo", "longer", 11), 17);
+    }
+
+    #[test]
+    fn replace_all_keeps_the_caret_on_its_line() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("lines.txt");
+        let source: String = (1..=200).map(|n| format!("line {n} foo\n")).collect();
+        std::fs::write(&path, &source).unwrap();
+        let mut app = app(vec![path]);
+        app.tab_mut().doc.goto(5, 3);
+        app.act(Action::Replace);
+        app.paste_event("foo");
+        app.key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        app.paste_event("bar");
+        app.act(Action::Submit(2));
+        let doc = &app.tab().doc;
+        assert_eq!(doc.text().to_string(), source.replace("foo", "bar"));
+        // Typing the query selected the match on line 5, so the caret stays after it.
+        assert_eq!(doc.line(doc.cursor()), 4);
+        assert_eq!(doc.column(), 11);
+        app.act(Action::CloseDialog);
+        assert!(app.tab_mut().doc.undo());
+        assert_eq!(app.tab().doc.text().to_string(), source);
     }
 }

@@ -1396,7 +1396,7 @@ mod tests {
     fn mascot_fits_above_the_document_and_tabs_at_the_header_breakpoint() {
         for (width, height, header) in [(48, 12, 1), (55, 9, 1), (55, 10, 3), (84, 19, 3)] {
             let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
-            let mut app = App::new(Vec::new(), None).unwrap();
+            let mut app = crate::app::tests::app(Vec::new());
             app.config.theme = Theme::Mono;
             terminal.draw(|frame| render(frame, &mut app)).unwrap();
             let buffer = terminal.backend().buffer();
@@ -1465,7 +1465,7 @@ mod tests {
     fn filename_fits_at_the_mascot_breakpoint() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("service.toml");
-        let mut app = App::new(vec![path], None).unwrap();
+        let mut app = crate::app::tests::app(vec![path]);
         app.config.theme = Theme::Mono;
         let mut terminal = Terminal::new(TestBackend::new(55, 10)).unwrap();
         terminal.draw(|frame| render(frame, &mut app)).unwrap();
@@ -1479,7 +1479,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let paths = ["this-is-a-long-name.txt", "界界界界.txt", "last.txt"]
             .map(|name| directory.path().join(name));
-        let mut app = App::new(paths.into(), None).unwrap();
+        let mut app = crate::app::tests::app(paths.into());
         app.act(Action::Tab(1));
         for (width, height) in [(80, 18), (18, 5), (7, 5), (30, 4)] {
             let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
@@ -1519,7 +1519,7 @@ mod tests {
         let original = directory.path().join("original.txt");
         let draft = directory.path().join("draft.txt");
         std::fs::write(&original, "original").unwrap();
-        let mut app = App::new(Vec::new(), None).unwrap();
+        let mut app = crate::app::tests::app(Vec::new());
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
         app.paste_event("draft content");
         app.act(Action::Open);
@@ -1566,7 +1566,7 @@ mod tests {
     fn small_sizes_render_each_overlay() {
         for (width, height) in [(1, 1), (2, 2), (7, 3), (18, 5), (42, 12)] {
             let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
-            let mut app = App::new(Vec::new(), None).unwrap();
+            let mut app = crate::app::tests::app(Vec::new());
             app.act(Action::New);
             for action in [
                 Action::Help,
@@ -1587,7 +1587,7 @@ mod tests {
     fn appearance_keeps_every_focused_control_visible_after_resize() {
         use crate::appearance::{Setting, FOCUS_COUNT};
 
-        let mut app = App::new(Vec::new(), None).unwrap();
+        let mut app = crate::app::tests::app(Vec::new());
         app.act(Action::Appearance);
         for (width, height) in [(80, 18), (53, 20), (42, 12), (18, 5), (1, 1)] {
             let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
