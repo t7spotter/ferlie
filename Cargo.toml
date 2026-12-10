@@ -28,4 +28,6 @@ xattr = "1.5"
 
 [profile.release]
 lto = "thin"
+# One unit lets LTO remove more code. Keep unwinding: panics recover drafts.
+codegen-units = 1
 strip = true
