@@ -71,6 +71,7 @@ pub enum Action {
     Save,
     SaveAs,
     CloseTab,
+    CloseTabAt(usize),
     Quit,
     Undo,
     Redo,
@@ -146,7 +147,7 @@ impl Menu {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Pending {
     Stay,
-    Close,
+    Close(usize),
     Quit,
 }
 
@@ -732,15 +733,19 @@ impl App {
                 .map_err(|error| error.to_string()),
             PromptKind::SaveAs(pending) => {
                 let path = expand_path(text);
+                let index = match pending {
+                    Pending::Close(index) => index,
+                    _ => self.active,
+                };
                 match disk::new_location(&path).and_then(|mut location| {
-                    let result = disk::save(&mut self.tab_mut().doc, &mut location)?;
-                    let tab = self.tab_mut();
+                    let tab = &mut self.tabs[index];
+                    let result = disk::save(&mut tab.doc, &mut location)?;
                     tab.location = Some(location);
                     tab.syntax = Syntax::default();
                     Ok(result)
                 }) {
                     Ok(result) => {
-                        self.report_save(result);
+                        self.report_save(result, index);
                         self.finish(pending, true);
                         return;
                     }
@@ -779,25 +784,25 @@ impl App {
         }
     }
 
-    fn report_save(&mut self, result: disk::Save) {
+    fn report_save(&mut self, result: disk::Save, index: usize) {
         self.status = Some(match result {
             disk::Save::Unchanged => "No changes to save".into(),
             disk::Save::Written {
                 warning: Some(warning),
             } => warning,
-            disk::Save::Written { warning: None } => format!("Saved {}", self.tab().name()),
+            disk::Save::Written { warning: None } => format!("Saved {}", self.tabs[index].name()),
         });
     }
 
-    fn save(&mut self, pending: Pending) -> bool {
-        let tab = self.tab_mut();
+    fn save(&mut self, index: usize, pending: Pending) -> bool {
+        let tab = &mut self.tabs[index];
         let Some(location) = tab.location.as_mut() else {
             self.begin_prompt(PromptKind::SaveAs(pending));
             return false;
         };
         match disk::save(&mut tab.doc, location) {
             Ok(result) => {
-                self.report_save(result);
+                self.report_save(result, index);
                 true
             }
             Err(error) => {
@@ -810,22 +815,25 @@ impl App {
     fn finish(&mut self, pending: Pending, save: bool) {
         match pending {
             Pending::Stay => {}
-            Pending::Close => {
-                if save && self.tab().doc.dirty() && !self.save(pending) {
+            Pending::Close(index) => {
+                if save && self.tabs[index].doc.dirty() && !self.save(index, pending) {
                     return;
                 }
-                self.tabs.remove(self.active);
+                self.tabs.remove(index);
                 if self.tabs.is_empty() {
                     self.tabs.push(Tab::blank());
                 }
-                self.active = self.active.min(self.tabs.len() - 1);
-                self.edited();
+                if self.active == index {
+                    self.switch(index.min(self.tabs.len() - 1));
+                } else if self.active > index {
+                    self.active -= 1;
+                }
             }
             Pending::Quit => {
                 if save {
                     while let Some(index) = self.tabs.iter().position(|tab| tab.doc.dirty()) {
                         self.active = index;
-                        if !self.save(pending) {
+                        if !self.save(index, pending) {
                             self.reveal = true;
                             return;
                         }
@@ -837,10 +845,10 @@ impl App {
     }
 
     fn confirm(&mut self, pending: Pending) {
-        let dirty = if pending == Pending::Quit {
-            self.tabs.iter().any(|tab| tab.doc.dirty())
-        } else {
-            self.tab().doc.dirty()
+        let dirty = match pending {
+            Pending::Quit => self.tabs.iter().any(|tab| tab.doc.dirty()),
+            Pending::Close(index) => self.tabs[index].doc.dirty(),
+            Pending::Stay => false,
         };
         if dirty {
             self.overlay = Some(Overlay::Confirm { pending, index: 0 });
@@ -927,10 +935,11 @@ impl App {
             }
             Action::Open => self.begin_prompt(PromptKind::Open),
             Action::Save => {
-                self.save(Pending::Stay);
+                self.save(self.active, Pending::Stay);
             }
             Action::SaveAs => self.begin_prompt(PromptKind::SaveAs(Pending::Stay)),
-            Action::CloseTab => self.confirm(Pending::Close),
+            Action::CloseTab => self.confirm(Pending::Close(self.active)),
+            Action::CloseTabAt(index) => self.confirm(Pending::Close(index)),
             Action::Quit => self.confirm(Pending::Quit),
             Action::Undo | Action::Redo => {
                 if self.editable() {

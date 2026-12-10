@@ -262,6 +262,20 @@ class EditorPTY(unittest.TestCase):
         self.assertEqual(path.read_text(), "protected")
         self.finish(session)
 
+    def test_footer_close_prompts_to_save_before_quitting(self):
+        session, path = self.start(data=b"original\n")
+        footer_close = click(47, session.rows - 1)
+        session.send(b"edit ")
+        self.assertIn("Save unsaved changes?", plain(session.send(footer_close)))
+        session.send(b"\x1b", stop=lambda data: b"\x1b[?25h" in data)
+        self.assertEqual(path.read_bytes(), b"original\n")
+        self.assertIn("Save unsaved changes?", plain(session.send(footer_close)))
+        os.write(session.fd, b"\r")
+        code, output = session.wait()
+        self.assertEqual(code, 0, plain(output))
+        self.assertEqual(path.read_bytes(), b"edit original\n")
+        self.assertEqual(termios.tcgetattr(session.fd), session.original)
+
     @unittest.skipIf(os.geteuid() == 0, "root can bypass directory write permissions")
     def test_unwritable_parent_leaves_draft_and_original_intact(self):
         directory = self.work / "protected"

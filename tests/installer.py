@@ -32,13 +32,18 @@ class Installer(unittest.TestCase):
 set -eu
 while [ "$#" -gt 2 ]; do shift; done
 case "$2" in
-    https://github.com/demo/ferlie/releases/*) ;;
+    https://github.com/demo/ferlie/releases/*|https://github.com/t7spotter/ferlie/releases/latest/download/*) ;;
     *) exit 27 ;;
 esac
 cp "$FIXTURES/${2##*/}" "$1"
+if [ -n "${REPLACE_INSTALLATION:-}" ] && [ "${2##*/}" = "$FIXTURE_ASSET" ]; then
+    mv "$FIXTURES/replacement" "$REPLACE_INSTALLATION"
+fi
 """)
         responder.chmod(0o755)
-        self.env = os.environ | {"PATH": f"{tools}:{os.environ['PATH']}", "FIXTURES": str(self.data)}
+        self.env = os.environ | {"PATH": f"{tools}:{os.environ['PATH']}", "FIXTURES": str(self.data),
+                                 "FIXTURE_ASSET": self.asset}
+        self.env.pop("REPLACE_INSTALLATION", None)
         self.deposit(BINARY.read_bytes())
 
     def deposit(self, data):
@@ -50,6 +55,14 @@ cp "$FIXTURES/${2##*/}" "$1"
         result = subprocess.run(
             ["sh", SCRIPT, "--bin-dir", self.bin_dir, *args],
             env=self.env, capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+        return result.stdout + result.stderr
+
+    def run_update(self, expected=0, **env):
+        result = subprocess.run(
+            [self.bin_dir / self.name, "--update"], env=self.env | env,
+            stdin=subprocess.DEVNULL, capture_output=True, text=True,
         )
         self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
         return result.stdout + result.stderr
@@ -80,10 +93,42 @@ cp "$FIXTURES/${2##*/}" "$1"
 
     def test_checksum_failure_leaves_previous_binary_in_place(self):
         self.run_installer("--repo", "demo/ferlie")
+        self.deposit(b"new release")
         (self.data / self.asset).write_bytes(b"tampered")
         self.assertIn("Checksum mismatch", self.run_installer("--repo", "demo/ferlie", expected=1))
+        self.assertIn("Checksum mismatch", self.run_update(expected=1))
         self.assertEqual((self.bin_dir / self.name).read_bytes(), BINARY.read_bytes())
         self.assertEqual(len(list(self.bin_dir.iterdir())), 1)
+
+    def test_running_installation_updates_in_place_without_a_terminal(self):
+        self.run_installer("--repo", "demo/ferlie")
+        installed = self.bin_dir / self.name
+        old_inode = installed.stat().st_ino
+        (self.data / self.asset).unlink()
+        self.assertIn("Already up to date", self.run_update())
+        self.assertEqual(installed.stat().st_ino, old_inode)
+
+        other_dir = self.work / "other-bin"
+        other_dir.mkdir()
+        other = other_dir / self.name
+        other.write_bytes(b"another installation")
+        self.deposit(b"#!/bin/sh\nprintf 'ferlie newer\\n'\n")
+        output = self.run_update(XDG_BIN_HOME=str(other_dir))
+        self.assertIn("Using t7spotter/ferlie release latest", output)
+        self.assertIn("Updated ", output)
+        self.assertEqual(subprocess.check_output([installed], text=True), "ferlie newer\n")
+        self.assertEqual(other.read_bytes(), b"another installation")
+        self.assertEqual(list(self.bin_dir.iterdir()), [installed])
+
+    def test_update_preserves_an_installation_changed_during_download(self):
+        self.run_installer("--repo", "demo/ferlie")
+        installed = self.bin_dir / self.name
+        self.deposit(b"new release")
+        (self.data / "replacement").write_bytes(b"concurrent update")
+        output = self.run_update(expected=1, REPLACE_INSTALLATION=str(installed))
+        self.assertIn("Installation changed", output)
+        self.assertEqual(installed.read_bytes(), b"concurrent update")
+        self.assertEqual(list(self.bin_dir.iterdir()), [installed])
 
     def test_running_installation_uninstalls_without_a_terminal(self):
         self.run_installer("--repo", "demo/ferlie")

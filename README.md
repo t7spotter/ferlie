@@ -28,7 +28,9 @@ The installer selects an x86_64 or ARM64 binary, verifies its SHA-256 checksum, 
 
 ### Update or uninstall
 
-Rerun the latest-release install command to update Ferlie. If you installed with `--bin-dir`, pass the same directory again. The installer verifies the download before replacing the existing binary. Run `ferlie --version` to check the installed version.
+Run `ferlie --update` to update a standalone installation to the latest GitHub release. Ferlie updates the executable you launch and verifies the download before replacing it. This works over SSH without an interactive terminal and keeps your config and recovery drafts. Run `ferlie --version` to check the installed version.
+
+If your binary predates `--update`, rerun the latest-release install command with the same `--bin-dir` you used originally. For a Cargo-managed installation, rerun the Cargo install command with `--force`.
 
 In Ferlie 0.2.0 and later, run `ferlie --uninstall` on the machine where Ferlie is installed. It removes the executable you launched and preserves config and recovery files. If you have multiple copies or installed outside `PATH`, run the copy you want to remove by its full path. The command also works over SSH without an interactive terminal.
 
@@ -59,6 +61,8 @@ ferlie first.txt second.txt
 ```
 
 Open a new path and press **Ctrl+S** to create the file. **File → Save as** writes a copy to a new path. Click **File**, **Edit**, or **View** for actions, or press **F10** and use the arrow keys to navigate the menus.
+
+Click **×** on a tab to close it. Click **Close** after **Help** in the footer to quit Ferlie. Ferlie prompts you to save or discard any affected unsaved changes.
 
 | Action | Shortcut |
 | --- | --- |

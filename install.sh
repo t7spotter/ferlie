@@ -6,6 +6,7 @@ repository=
 version=latest
 bin_dir=
 uninstall=no
+expected_installation=
 
 usage() {
     cat <<USAGE
@@ -21,12 +22,13 @@ fail() { log "$*"; exit 1; }
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
-        --repo|--version|--bin-dir)
+        --repo|--version|--bin-dir|--expected-installation)
             [ "$#" -ge 2 ] || fail "$1 needs a value."
             case "$1" in
                 --repo) repository=$2 ;;
                 --version) version=$2 ;;
                 --bin-dir) bin_dir=$2 ;;
+                --expected-installation) expected_installation=$2 ;;
             esac
             shift 2 ;;
         --uninstall) uninstall=yes; shift ;;
@@ -91,13 +93,33 @@ command -v curl >/dev/null 2>&1 || fail "curl is required to download release as
 
 digest() {
     if command -v sha256sum >/dev/null 2>&1; then
-        sha256sum "$1"
+        sha256sum < "$1"
     else
-        shasum -a 256 "$1"
+        shasum -a 256 < "$1"
     fi
 }
 if ! command -v sha256sum >/dev/null 2>&1 && ! command -v shasum >/dev/null 2>&1; then
     fail "A system SHA-256 tool (sha256sum or shasum) is required."
+fi
+
+installed_digest() {
+    [ -f "$destination" ] && [ ! -L "$destination" ] || fail "Installation changed at $destination."
+    case "$platform" in
+        linux) identity=$(stat -c '%d:%i' "$destination") ;;
+        macos) identity=$(stat -f '%d:%i' "$destination") ;;
+    esac || fail "Could not identify $destination."
+    [ "$identity" = "$expected_installation" ] || fail "Installation changed at $destination."
+    digest "$destination" || fail "Could not hash the existing installation."
+}
+
+check_installation() {
+    current=$(installed_digest)
+    [ "${current%% *}" = "$original" ] || fail "Installation changed at $destination."
+}
+
+if [ -n "$expected_installation" ]; then
+    original=$(installed_digest)
+    original=${original%% *}
 fi
 
 mkdir -p -- "$bin_dir" || fail "Cannot create $bin_dir."
@@ -124,17 +146,25 @@ fi
 
 log "Using $repository release $version for $asset."
 fetch "$asset.sha256" "$stage/checksum" --silent
-fetch "$asset" "$stage/binary" "$progress"
-log "Verifying SHA-256 checksum..."
 expected=$(awk -v asset="$asset" '{
     if (NR == 1 && NF == 2 && length($1) == 64 && $1 ~ /^[0-9a-fA-F]+$/ && ($2 == asset || $2 == "*" asset)) {
         print tolower($1)
     } else { exit 1 }
 } END { if (NR != 1) exit 1 }' "$stage/checksum") || fail "Malformed release checksum."
+if [ -n "$expected_installation" ] && [ "$original" = "$expected" ]; then
+    check_installation
+    printf 'Already up to date: %s\n' "$destination"
+    exit 0
+fi
+fetch "$asset" "$stage/binary" "$progress"
+log "Verifying SHA-256 checksum..."
 actual=$(digest "$stage/binary") || fail "Could not hash the release binary."
 actual=${actual%% *}
 [ "$expected" = "$actual" ] || fail "Checksum mismatch. The existing installation is intact."
 [ ! -d "$destination" ] && [ ! -L "$destination" ] || fail "Install destination changed."
+if [ -n "$expected_installation" ]; then
+    check_installation
+fi
 if [ -f "$destination" ]; then
     log "Updating $destination..."
     result=Updated

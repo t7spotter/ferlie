@@ -402,18 +402,24 @@ fn draw_header(buffer: &mut Buffer, app: &mut App, palette: &Palette) {
         usize::from(limit > 4)
     };
     let tab = app.tab();
-    let end = limit.saturating_sub(1);
+    let close_in_title = app.geo.top == header || width < 7;
+    let end = limit.saturating_sub(usize::from(!close_in_title));
     let available = end.saturating_sub(start);
-    let dirty_width = if tab.doc.dirty() && available >= 3 {
+    let close_width = if close_in_title && available >= 3 {
         2
     } else {
         0
     };
-    let text_room = available - dirty_width;
+    let dirty_width = if tab.doc.dirty() && available - close_width >= 3 {
+        2
+    } else {
+        0
+    };
+    let text_room = available - dirty_width - close_width;
     let name = clipped(&clean(&tab.name()), text_room);
     let name_width = name.width();
     let padding = usize::from(name_width > 0 && name_width + 2 <= text_room);
-    let label_width = name_width + dirty_width + 2 * padding;
+    let label_width = name_width + dirty_width + close_width + 2 * padding;
     let x = ((width - label_width) / 2)
         .min(end.saturating_sub(label_width))
         .max(start);
@@ -436,6 +442,24 @@ fn draw_header(buffer: &mut Buffer, app: &mut App, palette: &Palette) {
             palette.filename.patch(palette.warning),
         );
     }
+    if close_width > 0 {
+        let close_x = x + padding + name_width + dirty_width;
+        put(
+            buffer,
+            close_x,
+            title_row,
+            close_width,
+            " ×",
+            palette.filename,
+        );
+        hit(
+            &mut app.hits,
+            close_x,
+            title_row,
+            close_width,
+            Action::CloseTabAt(app.active),
+        );
+    }
 
     if app.geo.top == header {
         return;
@@ -445,7 +469,7 @@ fn draw_header(buffer: &mut Buffer, app: &mut App, palette: &Palette) {
         return;
     }
     let mut x = 1;
-    let slots = (width.saturating_sub(6) / 11).max(1);
+    let slots = (width.saturating_sub(6) / 13).max(1);
     let first = app.active.saturating_sub(slots - 1);
     if first > 0 {
         put(buffer, x, header, 2, "‹", palette.bar.patch(palette.accent));
@@ -453,23 +477,37 @@ fn draw_header(buffer: &mut Buffer, app: &mut App, palette: &Palette) {
         x += 2;
     }
     let last = (first + slots).min(app.tabs.len());
-    let per_tab = (width.saturating_sub(x + 2) / (last - first)).clamp(3, 24);
+    let next_width = if last < app.tabs.len() { 2 } else { 0 };
+    let per_tab = ((width - x - next_width) / (last - first)).min(24);
     for index in first..last {
         let tab = &app.tabs[index];
-        let name = if tab.doc.dirty() {
-            format!("{} ●", tab.name())
+        let close = if per_tab >= 6 { " × " } else { "×" };
+        let prefix = if per_tab >= 4 { " " } else { "" };
+        let text_room = per_tab - close.width() - prefix.len();
+        let dirty = if tab.doc.dirty() && text_room > 2 {
+            " ●"
         } else {
-            tab.name()
+            ""
         };
-        let name = clipped(&clean(&name), per_tab.saturating_sub(2));
+        let name = clipped(&clean(&tab.name()), text_room - dirty.width());
         let style = if index == app.active {
             palette.base.patch(palette.accent)
         } else {
             palette.bar.patch(palette.quiet)
         };
-        let label = format!(" {name} ");
-        let drawn = put(buffer, x, header, width - x, &label, style);
+        let label = format!("{prefix}{name}{dirty}");
+        let drawn = put(buffer, x, header, per_tab, &label, style);
         hit(&mut app.hits, x, header, drawn, Action::Tab(index));
+        x += drawn;
+        let drawn = put(
+            buffer,
+            x,
+            header,
+            close.width(),
+            close,
+            style.patch(palette.accent),
+        );
+        hit(&mut app.hits, x, header, drawn, Action::CloseTabAt(index));
         x += drawn;
     }
     if last < app.tabs.len() && x < width {
@@ -628,6 +666,29 @@ fn draw_document(buffer: &mut Buffer, app: &mut App, palette: &Palette) -> Optio
     cursor
 }
 
+fn footer_button(
+    buffer: &mut Buffer,
+    hits: &mut Vec<Hit>,
+    (x, y): (usize, usize),
+    shortcut: &str,
+    label: &str,
+    action: Action,
+    palette: &Palette,
+) -> usize {
+    let key_width = put(
+        buffer,
+        x,
+        y,
+        shortcut.len(),
+        shortcut,
+        palette.bar.patch(palette.accent),
+    );
+    let label_width = put(buffer, x + key_width, y, label.len(), label, palette.bar);
+    let width = key_width + label_width;
+    hit(hits, x, y, width, action);
+    width
+}
+
 fn draw_footer(buffer: &mut Buffer, app: &mut App, palette: &Palette) {
     let width = app.geo.width;
     let y = app.geo.height - 1;
@@ -667,6 +728,25 @@ fn draw_footer(buffer: &mut Buffer, app: &mut App, palette: &Palette) {
             palette.bar.patch(palette.quiet),
         );
     }
+    let actions = [
+        ("Ctrl+S ", "Save", Action::Save),
+        ("Ctrl+F ", "Find", Action::Find),
+        ("F1 ", "Help", Action::Help),
+    ];
+    let (quit_key, quit_label) = ("Ctrl+Q ", "Close");
+    let expanded_close_x = 1 + actions
+        .iter()
+        .map(|(key, label, _)| key.len() + label.len() + 3)
+        .sum::<usize>();
+    let show_shortcuts = expanded_close_x + quit_key.len() + quit_label.len() < available;
+    let close_key = if show_shortcuts { quit_key } else { "" };
+    let close_x = if show_shortcuts {
+        Some(expanded_close_x)
+    } else {
+        available
+            .checked_sub(quit_label.len() + 1)
+            .filter(|&x| x > 0)
+    };
     if let Some(status) = &app.status {
         let x = usize::from(width > 4);
         let space = available.saturating_sub(x + 1);
@@ -692,36 +772,43 @@ fn draw_footer(buffer: &mut Buffer, app: &mut App, palette: &Palette) {
                 palette.bar.patch(palette.accent),
             );
         }
-        return;
-    }
-    let mut x = 1;
-    for (key, label, action) in [
-        ("Ctrl+S", "Save", Action::Save),
-        ("Ctrl+F", "Find", Action::Find),
-        ("F1", "Help", Action::Help),
-    ] {
-        let label = format!("{key} {label}");
-        if x + label.width() > available.saturating_sub(1) {
-            break;
+        if close_x.is_none_or(|close_x| x + status.width() + 2 > close_x) {
+            return;
         }
-        let key_width = put(
+    } else {
+        let gap = if show_shortcuts { 3 } else { 2 };
+        let end = close_x.map_or(available.saturating_sub(1), |close_x| {
+            close_x.saturating_sub(gap)
+        });
+        let mut x = 1;
+        let show_find = show_shortcuts
+            || end
+                >= x + actions
+                    .iter()
+                    .map(|(_, label, _)| label.len())
+                    .sum::<usize>()
+                    + gap * (actions.len() - 1);
+        for (key, label, action) in actions {
+            let key = if show_shortcuts { key } else { "" };
+            if action == Action::Find && !show_find {
+                continue;
+            }
+            if x + key.len() + label.len() > end {
+                break;
+            }
+            x += footer_button(buffer, &mut app.hits, (x, y), key, label, action, palette) + gap;
+        }
+    }
+    if let Some(x) = close_x {
+        footer_button(
             buffer,
-            x,
-            y,
-            key.len(),
-            key,
-            palette.bar.patch(palette.accent),
+            &mut app.hits,
+            (x, y),
+            close_key,
+            quit_label,
+            Action::Quit,
+            palette,
         );
-        put(
-            buffer,
-            x + key_width,
-            y,
-            label.width() - key_width,
-            &label[key.len()..],
-            palette.bar,
-        );
-        hit(&mut app.hits, x, y, label.width(), action);
-        x += label.width() + 3;
     }
 }
 
@@ -982,6 +1069,7 @@ fn draw_overlay(
         }
     };
     app.overlay_area = Some(bounds);
+    app.hits.retain(|hit| !bounds.intersects(hit.area));
     fill(buffer, bounds, palette.panel);
     let mut dialog = Dialog {
         buffer,
@@ -994,10 +1082,10 @@ fn draw_overlay(
         Overlay::Appearance(editor) => appearance::draw(&mut dialog, editor),
         Overlay::Confirm { pending, index } => {
             let count = app.tabs.iter().filter(|tab| tab.doc.dirty()).count();
-            let title = if *pending == Pending::Quit && count > 1 {
-                format!("Save changes in {count} tabs?")
-            } else {
-                "Save unsaved changes?".into()
+            let title = match *pending {
+                Pending::Close(tab) => format!("Save changes to {}?", app.tabs[tab].name()),
+                Pending::Quit if count > 1 => format!("Save changes in {count} tabs?"),
+                _ => "Save unsaved changes?".into(),
             };
             if bounds.height > 1 {
                 dialog.title(&title);
@@ -1171,10 +1259,10 @@ mod tests {
                 assert!(filename_x > sprite_end);
             }
             if width == 84 {
-                assert_eq!(filename_x, 38);
+                assert_eq!(filename_x, 37);
                 app.key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
                 terminal.draw(|frame| render(frame, &mut app)).unwrap();
-                let dirty = &terminal.backend().buffer()[(46, title_row)];
+                let dirty = &terminal.backend().buffer()[(45, title_row)];
                 assert_eq!(dirty.symbol(), "●");
                 assert!(dirty.modifier.contains(Modifier::REVERSED));
             }
@@ -1215,7 +1303,95 @@ mod tests {
         terminal.draw(|frame| render(frame, &mut app)).unwrap();
         let buffer = terminal.backend().buffer();
         let title: String = (0..55).map(|x| buffer[(x, 1)].symbol()).collect();
-        assert!(title.contains("service.toml  File "), "{title:?}");
+        assert!(title.contains("service.toml × File "), "{title:?}");
+    }
+
+    #[test]
+    fn tab_close_controls_fit_the_visible_tabs() {
+        let directory = tempfile::tempdir().unwrap();
+        let paths = ["this-is-a-long-name.txt", "界界界界.txt", "last.txt"]
+            .map(|name| directory.path().join(name));
+        let mut app = App::new(paths.into(), None).unwrap();
+        app.act(Action::Tab(1));
+        for (width, height) in [(80, 18), (18, 5), (7, 5), (30, 4)] {
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+            terminal.draw(|frame| render(frame, &mut app)).unwrap();
+            let visible: Vec<_> = app
+                .hits
+                .iter()
+                .filter_map(|hit| match hit.action {
+                    Action::Tab(index) => Some((index, hit.area)),
+                    _ => None,
+                })
+                .collect();
+            let closes: Vec<_> = app
+                .hits
+                .iter()
+                .filter_map(|hit| match hit.action {
+                    Action::CloseTabAt(index) => Some((index, hit.area)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(closes.len(), visible.len().max(1), "{width}×{height}");
+            assert!(closes.iter().any(|&(index, _)| index == app.active));
+            for (index, area) in closes {
+                assert!(area.right() <= width);
+                assert!((area.left()..area.right())
+                    .any(|x| terminal.backend().buffer()[(x, area.y)].symbol() == "×"));
+                if let Some((_, label)) = visible.iter().find(|&&(tab, _)| tab == index) {
+                    assert!(!area.intersects(*label));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn saving_a_background_tab_on_close_keeps_the_active_tab() {
+        let directory = tempfile::tempdir().unwrap();
+        let original = directory.path().join("original.txt");
+        let draft = directory.path().join("draft.txt");
+        std::fs::write(&original, "original").unwrap();
+        let mut app = App::new(Vec::new(), None).unwrap();
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        app.paste_event("draft content");
+        app.act(Action::Open);
+        app.paste_event(original.to_str().unwrap());
+        app.key(key(KeyCode::Enter));
+        let mut terminal = Terminal::new(TestBackend::new(80, 18)).unwrap();
+        for first_click in [true, false] {
+            terminal.draw(|frame| render(frame, &mut app)).unwrap();
+            let area = app
+                .hits
+                .iter()
+                .find(|hit| hit.action == Action::CloseTabAt(0))
+                .unwrap()
+                .area;
+            app.mouse(MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: area.x + 1,
+                row: area.y,
+                modifiers: KeyModifiers::NONE,
+            });
+            assert!(matches!(
+                app.overlay,
+                Some(Overlay::Confirm {
+                    pending: Pending::Close(0),
+                    ..
+                })
+            ));
+            assert_eq!(app.active, 1);
+            if first_click {
+                app.key(key(KeyCode::Esc));
+                assert_eq!(app.tabs.len(), 2);
+            }
+        }
+        app.key(key(KeyCode::Enter));
+        app.paste_event(draft.to_str().unwrap());
+        app.key(key(KeyCode::Enter));
+        assert_eq!(app.tabs.len(), 1);
+        assert_eq!(app.tab().name(), "original.txt");
+        assert_eq!(std::fs::read_to_string(original).unwrap(), "original");
+        assert_eq!(std::fs::read_to_string(draft).unwrap(), "draft content");
     }
 
     #[test]

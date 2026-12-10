@@ -11,21 +11,21 @@ mod terminal;
 mod ui;
 
 use config::COMMAND;
-#[cfg(target_os = "linux")]
-use std::os::unix::fs::MetadataExt;
 use std::{
     env,
     ffi::{OsStr, OsString},
     fs,
     io::{self, IsTerminal},
+    os::unix::{fs::MetadataExt, process::CommandExt},
     path::PathBuf,
-    process::ExitCode,
+    process::{Command, ExitCode},
 };
 
 #[derive(Debug, PartialEq, Eq)]
 enum Launch {
     Help,
     Version,
+    Update,
     Uninstall,
     Edit {
         paths: Vec<PathBuf>,
@@ -43,11 +43,15 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Launch, String> {
             Some("--") => literal = true,
             Some("-h" | "--help") => return Ok(Launch::Help),
             Some("-V" | "--version") => return Ok(Launch::Version),
-            Some("--uninstall") => {
+            Some(option @ ("--update" | "--uninstall")) => {
                 if paths.is_empty() && position.is_none() && args.next().is_none() {
-                    return Ok(Launch::Uninstall);
+                    return Ok(if option == "--update" {
+                        Launch::Update
+                    } else {
+                        Launch::Uninstall
+                    });
                 }
-                return Err(format!("Use {COMMAND} --uninstall by itself."));
+                return Err(format!("Use {COMMAND} {option} by itself."));
             }
             Some(value) if value.starts_with('+') && paths.is_empty() && position.is_none() => {
                 let (line, column) = value[1..].split_once(':').unwrap_or((&value[1..], "1"));
@@ -74,7 +78,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Launch, String> {
     Ok(Launch::Edit { paths, position })
 }
 
-fn uninstall() -> io::Result<()> {
+fn installed_executable() -> io::Result<(PathBuf, fs::Metadata)> {
     let path = env::current_exe()?;
     let expected = || {
         io::Error::other(format!(
@@ -98,6 +102,32 @@ fn uninstall() -> io::Result<()> {
             ));
         }
     }
+    Ok((path, target))
+}
+
+fn update() -> io::Result<()> {
+    let (path, target) = installed_executable()?;
+    let directory = path
+        .parent()
+        .ok_or_else(|| io::Error::other("Cannot determine the installation directory."))?;
+    let identity = format!("{}:{}", target.dev(), target.ino());
+    Err(Command::new("/bin/sh")
+        .args([
+            "-c",
+            include_str!("../install.sh"),
+            COMMAND,
+            "--repo",
+            "t7spotter/ferlie",
+            "--bin-dir",
+        ])
+        .arg(directory)
+        .arg("--expected-installation")
+        .arg(identity)
+        .exec())
+}
+
+fn uninstall() -> io::Result<()> {
+    let (path, _) = installed_executable()?;
     fs::remove_file(&path).map_err(|error| {
         io::Error::new(
             error.kind(),
@@ -111,13 +141,14 @@ fn uninstall() -> io::Result<()> {
 fn main() -> ExitCode {
     let result = match parse(env::args_os().skip(1)) {
         Ok(Launch::Help) => {
-            println!("{COMMAND} — terminal text editor\n\nUsage: {COMMAND} [+LINE[:COLUMN]] [--] [FILE …]\n       {COMMAND} --help | --version | --uninstall\n\nLine and column start at 1. F1 opens help inside the editor.\n--uninstall removes this executable and keeps configuration and recovery drafts.");
+            println!("{COMMAND} — terminal text editor\n\nUsage: {COMMAND} [+LINE[:COLUMN]] [--] [FILE …]\n       {COMMAND} --help | --version | --update | --uninstall\n\nLine and column start at 1. F1 opens help inside the editor.\n--update installs the latest GitHub release in place.\n--uninstall removes this executable and keeps configuration and recovery drafts.");
             return ExitCode::SUCCESS;
         }
         Ok(Launch::Version) => {
             println!("{COMMAND} {}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;
         }
+        Ok(Launch::Update) => update().map_err(Into::into),
         Ok(Launch::Uninstall) => uninstall().map_err(Into::into),
         Ok(Launch::Edit { paths, position }) => {
             if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
@@ -154,24 +185,22 @@ mod tests {
     }
 
     #[test]
-    fn uninstall_requires_a_standalone_flag() {
-        assert_eq!(
-            parse([OsString::from("--uninstall")]),
-            Ok(Launch::Uninstall)
-        );
-        for args in [
-            ["--uninstall", "notes"],
-            ["notes", "--uninstall"],
-            ["+2", "--uninstall"],
+    fn installation_commands_require_a_standalone_flag() {
+        for (flag, command) in [
+            ("--update", Launch::Update),
+            ("--uninstall", Launch::Uninstall),
         ] {
-            assert!(parse(args.map(OsString::from)).is_err());
+            assert_eq!(parse([OsString::from(flag)]), Ok(command));
+            for args in [[flag, "notes"], ["notes", flag], ["+2", flag]] {
+                assert!(parse(args.map(OsString::from)).is_err());
+            }
+            assert_eq!(
+                parse(["--", flag].map(OsString::from)),
+                Ok(Launch::Edit {
+                    paths: vec![PathBuf::from(flag)],
+                    position: None,
+                })
+            );
         }
-        assert_eq!(
-            parse(["--", "--uninstall"].map(OsString::from)),
-            Ok(Launch::Edit {
-                paths: vec![PathBuf::from("--uninstall")],
-                position: None,
-            })
-        );
     }
 }
