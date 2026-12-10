@@ -1,17 +1,18 @@
 # Ferlie changelog
 
-## Unreleased
+## 0.6.0
 
-- Exit and save recovery drafts when the terminal closes or an SSH connection drops. Previously the editor could keep running in the background and ignore termination requests.
-- Check for new releases in the background at most once a day. Startup and shutdown no longer wait for the network, and the Y/N prompt is gone. A footer notice and one line after quitting show `ferlie --update`. Turn the check off with `update_check = false` or `FERLIE_NO_UPDATE_CHECK=1`. A request cut short by a quick exit is retried after an hour. Package-managed copies never check, and `--update` and `--uninstall` refer you to the package manager.
+- Keep your unsaved work when the terminal closes or an SSH connection drops. Ferlie now exits and saves a recovery draft instead of running on in the background.
+- Open Ferlie without waiting for the network. The update check runs in the background at most once a day and stays silent offline. When a release is available, the footer mentions it and one line after you quit shows `ferlie --update`. The Y/N prompt is gone. Turn the check off with `update_check = false` or `FERLIE_NO_UPDATE_CHECK=1`. Copies installed by a package manager leave updates to it.
+- Save safely after `chmod`, `touch`, or other metadata-only changes, and get a warning instead of overwriting a same-size change made by another program.
+- Edit long lines, minified files, and large source files with much less delay. Syntax colors stay correct inside long comments and strings while you type.
+- Open large files faster. The download is about 12 percent smaller.
 - Keep the caret in place after **Replace all**.
-- Highlight extensionless scripts from their shebang or first line.
-- Edit long lines that contain non-ASCII text without long pauses. Re-highlight only from the edited line, which also keeps colors correct inside long comments and strings.
-- Save after metadata-only changes such as `chmod` or `touch` when the content is unchanged.
-- Create new documents with the permissions your umask allows. Recovery drafts, state, and a configuration file created by Ferlie stay private.
-- Report and ignore unknown settings instead of discarding the whole configuration file.
-- Warn when a file opens in a folder that is not writable.
-- Treat Ctrl+H as Backspace when the terminal's erase character is ^H. F4 opens Find and replace.
+- Get syntax colors for extensionless scripts from their shebang line.
+- Use Backspace in terminals that send Ctrl+H for it. **F4** still opens Find and replace.
+- See a warning when a file opens in a folder that is not writable. Use **File → Save as** to keep your changes.
+- Create new documents with your usual permissions. Ferlie's own settings, state, and recovery drafts stay private.
+- Keep your settings when the configuration file contains an option this version does not know. Ferlie names it and ignores it.
 
 ## 0.5.0
 

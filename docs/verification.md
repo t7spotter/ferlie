@@ -1,13 +1,13 @@
 # Verification report
 
-## Unreleased changes after 0.5.0
+## Ferlie 0.6.0
 
 Verified on December 10, 2026, on Linux x86_64 (Intel Xeon Gold 6230R, four exposed CPUs) with Rust 1.100.1 and the declared minimum, Rust 1.88.0, and in GitHub Actions on Linux x86_64 and ARM64 and macOS 15 Intel and Apple Silicon.
 
 | Check | Result |
 | --- | --- |
 | Formatting and Clippy | Passed with warnings treated as errors for Linux, `aarch64-apple-darwin`, and `x86_64-apple-darwin`, including test code |
-| Rust tests | 45 passed locally on Rust 1.100.1 and on Rust 1.88.0. 44 passed on each macOS runner, where the Linux extended-attribute test does not apply. New tests cover the update state and retry rules, version and package-manager rules, Replace All caret mapping, incremental highlighting against a full parse, a block comment opened 150 lines above an edit, the long-line index and wrapped-row columns against full scans, the scrollbar decision against a full-width layout, metadata-only conflicts, hidden same-size changes, umask and private-file permissions, unknown settings, and every byte value in the binary check. Unit tests use default settings instead of the user's configuration |
+| Rust tests | 46 passed locally on Rust 1.100.1 and on Rust 1.88.0. 45 passed on each macOS runner, where the Linux extended-attribute test does not apply. New tests cover the update state and retry rules, version and package-manager rules, Replace All caret mapping, incremental highlighting against a full parse, a block comment opened 150 lines above an edit, the long-line index and wrapped-row columns against full scans, the scrollbar decision against a full-width layout, metadata-only conflicts, hidden same-size changes, umask and private-file permissions, unknown settings, and every byte value in the binary check. Unit tests use default settings instead of the user's configuration |
 | Real PTY interaction | 29 tests. Locally as root, 28 passed and one that needs an unprivileged user was skipped. Locally as `nobody` and on both macOS runners, all 29 passed. Added coverage: terminal hangup with and without SIGHUP, a 600-key input burst, background release checks, offline, missing curl, hanging and slow requests, hourly retries after short sessions, concurrent editors, release requests ending with quit, SIGTERM, and hangup, damaged, symbolic-link, and unwritable state, opt-outs, a Homebrew-style copy, an unwritable install folder, Backspace sending ^H, and an unwritable file folder |
 | Installer | 7 passed locally as root and as `nobody`, and on every CI runner |
 | OpenSSH loopback | A private `sshd` on 127.0.0.1 ran the editor through `ssh -tt`. After the SSH client was killed with unsaved text, the editor exited and wrote a recovery draft in every run, including runs of the final binary. The 0.5.0 binary kept running with no draft |
@@ -20,9 +20,9 @@ Verified on December 10, 2026, on Linux x86_64 (Intel Xeon Gold 6230R, four expo
 
 Both binaries were measured on the same idle machine. Load averages stayed between 0.9 and 1.2 after 35 abandoned editor processes from earlier test runs were stopped. The benchmark ran at raised scheduling priority and alternated 0.5.0 and the final binary twice. The table shows the two medians for each binary. Typing latency is the time from one key to the end of the frame it causes in a 120 × 40 PTY. Startup is the first painted frame in a 100 × 30 PTY. The release check is answered by a local stub unless the row names a real request. The blackholed case routes curl through an unreachable proxy.
 
-| Measurement | 0.5.0 | Unreleased |
+| Measurement | 0.5.0 | 0.6.0 |
 | --- | ---: | ---: |
-| Stripped release binary | 4,980,088 bytes | 4,381,120 bytes (−12.0%) |
+| Stripped release binary | 4,980,088 bytes | 4,381,312 bytes (−12.0%) |
 | Startup, plain text | 9–10 ms | 6–9 ms |
 | Startup, plain text, real GitHub request | 58–66 ms (one 695 ms outlier) | 5–7 ms |
 | Startup, plain text, blackholed network | 2,018–2,021 ms | 5–6 ms |
@@ -105,4 +105,4 @@ python3 tests/benchmark.py target/x86_64-unknown-linux-musl/release/ferlie
 
 Native ARM64 execution, macOS linking and terminal interaction, including the hang-up check, Wayland clipboard behavior, and OSC 52 acceptance by specific host terminals still need direct testing. Terminal.app, iTerm2, Ghostty, and Windows Terminal were considered when choosing compatibility fallbacks. The actual terminal-emulator screenshot was captured in xterm.
 
-External changes are checked at save time. Metadata-only changes pass after a byte comparison. A non-cooperating writer can race the final check. Save As requires a fresh path, and files over 128 MiB are rejected. The [architecture notes](architecture.md) describe recovery, long-line behavior, syntax limits, and filesystem trade-offs.
+External changes are checked at save time. Metadata-only changes pass after a byte comparison. A write between the final check and the rename can still be replaced without detection. Save As requires a fresh path, and files over 128 MiB are rejected. The [architecture notes](architecture.md) describe recovery, long-line behavior, syntax limits, and filesystem trade-offs.
