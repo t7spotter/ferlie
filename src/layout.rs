@@ -21,6 +21,7 @@ pub struct Geometry {
     pub rows: usize,
     pub header: usize,
     pub top: usize,
+    scrollbar: bool,
 }
 
 impl Geometry {
@@ -51,11 +52,42 @@ impl Geometry {
             header,
             top,
             rows: height.saturating_sub(top + 1),
+            scrollbar: false,
         }
     }
     pub fn text_width(self) -> usize {
-        self.width.saturating_sub(self.gutter).max(1)
+        self.width
+            .saturating_sub(self.gutter + usize::from(self.scrollbar))
+            .max(1)
     }
+
+    pub fn scrollbar_column(self) -> Option<usize> {
+        self.scrollbar.then(|| self.width - 1)
+    }
+
+    fn can_show_scrollbar(self) -> bool {
+        self.width >= self.gutter + 3 && self.rows >= 2
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Scrollbar {
+    pub start: usize,
+    pub length: usize,
+    height: usize,
+    max_offset: usize,
+}
+
+impl Scrollbar {
+    pub fn offset(self, row: usize, grab: usize) -> usize {
+        let travel = self.height - self.length;
+        let row = row.saturating_sub(grab.min(self.length - 1)).min(travel);
+        scale(row, self.max_offset, travel)
+    }
+}
+
+fn scale(value: usize, numerator: usize, denominator: usize) -> usize {
+    ((value as u128 * numerator as u128 + denominator as u128 / 2) / denominator as u128) as usize
 }
 
 pub struct Glyph<'a> {
@@ -212,11 +244,14 @@ impl Line {
         self.segments.len()
     }
 
-    fn caret(&self, cursor: usize) -> (usize, usize) {
-        let part = self
-            .segments
+    fn part_at(&self, cursor: usize) -> usize {
+        self.segments
             .partition_point(|segment| segment.chars.start <= cursor)
-            .saturating_sub(1);
+            .saturating_sub(1)
+    }
+
+    fn caret(&self, cursor: usize) -> (usize, usize) {
+        let part = self.part_at(cursor);
         if self.simple {
             return (part, cursor - self.start(part));
         }
@@ -248,27 +283,164 @@ impl Line {
     }
 }
 
+type LayoutKey = (u64, usize, Option<usize>);
+
 #[derive(Default)]
 pub struct View {
     pub top: Row,
     pub left: usize,
     pub preferred: Option<usize>,
     pub affinity: Option<Row>,
-    cache_key: Option<(u64, usize, Option<usize>)>,
+    cache_key: Option<LayoutKey>,
     lines: HashMap<usize, Line>,
+    last_top: Option<(usize, Row)>,
+    scrollbar_fit: Option<(LayoutKey, usize, bool)>,
 }
 
 impl View {
-    pub fn prepare(&mut self, doc: &Document, geo: Geometry, conf: &Config) {
-        let wrap = conf.word_wrap.then_some(geo.text_width());
-        let key = Some((doc.revision(), conf.tab_size, wrap));
-        if self.cache_key != key {
-            self.lines.clear();
-            self.cache_key = key;
+    pub fn prepare(&mut self, doc: &Document, mut geo: Geometry, conf: &Config) -> Geometry {
+        let key = |geo: Geometry| {
+            (
+                doc.revision(),
+                conf.tab_size,
+                conf.word_wrap.then_some(geo.text_width()),
+            )
+        };
+        if geo.can_show_scrollbar() {
+            geo.scrollbar = doc.text().len_lines() > geo.rows
+                || conf.word_wrap && self.wrap_overflows(doc, key(geo), geo.rows);
         }
+        self.set_layout(key(geo));
         self.top.line = self.top.line.min(doc.text().len_lines() - 1);
         let top = self.top;
-        self.top.part = top.part.min(self.line(doc, top.line).parts() - 1);
+        self.top.part = top.part.min(self.parts(doc, top.line) - 1);
+        geo
+    }
+
+    fn set_layout(&mut self, key: LayoutKey) {
+        if self.cache_key != Some(key) {
+            self.lines.clear();
+            self.last_top = None;
+            self.cache_key = Some(key);
+        }
+    }
+
+    fn wrap_overflows(&mut self, doc: &Document, key: LayoutKey, height: usize) -> bool {
+        if let Some((cached_key, cached_height, overflows)) = self.scrollbar_fit {
+            if (cached_key, cached_height) == (key, height) {
+                return overflows;
+            }
+        }
+        self.set_layout(key);
+        let overflows = self.last_top(doc, height) != Row::default();
+        self.scrollbar_fit = Some((key, height, overflows));
+        overflows
+    }
+
+    fn last_top(&mut self, doc: &Document, height: usize) -> Row {
+        if let Some((cached_height, row)) = self.last_top {
+            if cached_height == height {
+                return row;
+            }
+        }
+        let line = doc.text().len_lines() - 1;
+        let row = if self.cache_key.expect("view prepared").2.is_none() {
+            Row {
+                line: line.saturating_sub(height.saturating_sub(1)),
+                part: 0,
+            }
+        } else {
+            let part = self.parts(doc, line) - 1;
+            self.shift(
+                doc,
+                Row { line, part },
+                -(height.saturating_sub(1) as isize),
+            )
+        };
+        self.last_top = Some((height, row));
+        row
+    }
+
+    pub fn clamp_scroll(&mut self, doc: &Document, geo: Geometry) {
+        if geo.can_show_scrollbar() {
+            let last = if geo.scrollbar {
+                self.last_top(doc, geo.rows)
+            } else {
+                Row::default()
+            };
+            self.top = self.top.min(last);
+        }
+    }
+
+    fn scroll_offset(&mut self, doc: &Document, row: Row, wrap: Option<usize>) -> usize {
+        match wrap {
+            // A wrapped position combines character progress with one row's weight per line.
+            // This keeps jumps useful without laying out the entire document on each edit.
+            Some(width) => {
+                row.line * width
+                    + if row.part == 0 {
+                        doc.text().line_to_char(row.line)
+                    } else {
+                        self.line(doc, row.line).start(row.part)
+                    }
+            }
+            None => row.line,
+        }
+    }
+
+    pub fn scrollbar(&mut self, doc: &Document, geo: Geometry) -> Option<Scrollbar> {
+        geo.scrollbar_column()?;
+        let wrap = self.cache_key.expect("view prepared").2;
+        let last = self.last_top(doc, geo.rows);
+        let max_offset = self.scroll_offset(doc, last, wrap);
+        if max_offset == 0 {
+            return None;
+        }
+        let total = wrap.map_or(doc.text().len_lines(), |width| {
+            doc.text().len_lines() * width + doc.text().len_chars()
+        });
+        let minimum = if geo.rows >= 4 { 2 } else { 1 };
+        let length = scale(total - max_offset, geo.rows, total).clamp(minimum, geo.rows - 1);
+        let start = scale(
+            self.scroll_offset(doc, self.top.min(last), wrap),
+            geo.rows - length,
+            max_offset,
+        );
+        Some(Scrollbar {
+            start,
+            length,
+            height: geo.rows,
+            max_offset,
+        })
+    }
+
+    pub fn scroll_to_offset(&mut self, doc: &Document, geo: Geometry, offset: usize) {
+        let last = self.last_top(doc, geo.rows);
+        let wrap = self.cache_key.expect("view prepared").2;
+        if offset >= self.scroll_offset(doc, last, wrap) {
+            self.top = last;
+        } else if let Some(width) = wrap {
+            let (mut low, mut high) = (0, last.line + 1);
+            while low + 1 < high {
+                let mid = low + (high - low) / 2;
+                if mid * width + doc.text().line_to_char(mid) <= offset {
+                    low = mid;
+                } else {
+                    high = mid;
+                }
+            }
+            let part = if self.parts(doc, low) > 1 {
+                self.line(doc, low).part_at(offset - low * width)
+            } else {
+                0
+            };
+            self.top = Row { line: low, part };
+        } else {
+            self.top = Row {
+                line: offset,
+                part: 0,
+            };
+        }
     }
 
     pub fn line(&mut self, doc: &Document, line: usize) -> &Line {
@@ -287,6 +459,22 @@ impl View {
                 wrap,
             )
         })
+    }
+
+    fn parts(&mut self, doc: &Document, line: usize) -> usize {
+        let (_, tab, wrap) = self.cache_key.expect("view prepared");
+        let Some(width) = wrap else { return 1 };
+        if let Some(layout) = self.lines.get(&line) {
+            return layout.parts();
+        }
+        // The Rope slice includes up to two newline bytes. Lines outside these
+        // bounds can be counted without allocating a line layout.
+        let text = doc.text().line(line);
+        if text.len_bytes() > MAX_WRAP_BYTES + 2 || text.len_chars() < width.div_ceil(tab.max(2)) {
+            1
+        } else {
+            self.line(doc, line).parts()
+        }
     }
 
     pub fn caret(&mut self, doc: &Document) -> (Row, usize) {
@@ -310,7 +498,7 @@ impl View {
     pub fn shift(&mut self, doc: &Document, mut row: Row, amount: isize) -> Row {
         for _ in 0..amount.unsigned_abs() {
             if amount >= 0 {
-                if row.part + 1 < self.line(doc, row.line).parts() {
+                if row.part + 1 < self.parts(doc, row.line) {
                     row.part += 1;
                 } else if row.line + 1 < doc.text().len_lines() {
                     row.line += 1;
@@ -322,7 +510,7 @@ impl View {
                 row.part -= 1;
             } else if row.line > 0 {
                 row.line -= 1;
-                row.part = self.line(doc, row.line).parts() - 1;
+                row.part = self.parts(doc, row.line) - 1;
             } else {
                 break;
             }
@@ -397,6 +585,46 @@ impl View {
 mod tests {
     use super::*;
     use ropey::Rope;
+
+    #[test]
+    fn scrollbar_reaches_the_last_wrapped_row_and_back() {
+        let doc = Document::new(
+            Rope::from_str(&"long wrapped text ".repeat(60)),
+            false,
+            false,
+        );
+        let config = Config::default();
+        let dimensions = Geometry::new(18, 8, 1, false, false, true);
+        let mut view = View::default();
+        let geo = view.prepare(&doc, dimensions, &config);
+        assert_eq!(geo.scrollbar_column(), Some(17));
+        assert_eq!(geo.text_width(), 17);
+        let start = view.scrollbar(&doc, geo).unwrap();
+        assert_eq!(start.start, 0);
+
+        view.scroll_to_offset(&doc, geo, start.offset(geo.rows - 1, 0));
+        let end = view.scrollbar(&doc, geo).unwrap();
+        assert_eq!(end.start + end.length, geo.rows);
+        assert!(view.top.part > 0);
+        assert_eq!(
+            view.rows(&doc, geo.rows).last().unwrap().part + 1,
+            view.line(&doc, 0).parts()
+        );
+
+        view.scroll_to_offset(&doc, geo, end.offset(0, 0));
+        assert_eq!(view.top, Row::default());
+    }
+
+    #[test]
+    fn files_that_fit_keep_the_full_text_width() {
+        let doc = Document::new(Rope::from_str("short\n"), false, false);
+        let config = Config::default();
+        let dimensions = Geometry::new(18, 8, 2, false, false, true);
+        let mut view = View::default();
+        let geo = view.prepare(&doc, dimensions, &config);
+        assert_eq!(geo.text_width(), 18);
+        assert!(view.scrollbar(&doc, geo).is_none());
+    }
 
     #[test]
     fn tab_wide_and_combining_graphemes_map_to_cells() {

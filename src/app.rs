@@ -406,6 +406,7 @@ enum Drag {
     Character(usize),
     Word(usize, usize),
     Line(usize, usize),
+    Scrollbar { grab: usize, row: usize },
 }
 
 pub struct App {
@@ -500,14 +501,19 @@ impl App {
             self.tabs.len() > 1,
             self.config.mascot,
         );
+        let tab = &mut self.tabs[self.active];
+        let dimensions = tab.view.prepare(&tab.doc, dimensions, &self.config);
         let resized = dimensions != self.geo;
         self.geo = dimensions;
-        let tab = &mut self.tabs[self.active];
         if resized {
             tab.view.affinity = None;
             tab.view.preferred = None;
+            if matches!(self.drag, Some(Drag::Scrollbar { .. })) {
+                self.drag = None;
+            }
         }
-        tab.view.prepare(&tab.doc, self.geo, &self.config);
+        let searching =
+            matches!(&self.overlay, Some(Overlay::Prompt(prompt)) if prompt.kind.search());
         if self.reveal || resized {
             let mut viewport = self.geo;
             if let Some(Overlay::Prompt(prompt)) = &self.overlay {
@@ -522,6 +528,9 @@ impl App {
             }
             tab.view.reveal(&tab.doc, viewport);
             self.reveal = false;
+        }
+        if !searching {
+            tab.view.clamp_scroll(&tab.doc, self.geo);
         }
     }
 
@@ -1373,8 +1382,17 @@ impl App {
     }
 
     fn scroll(&mut self, amount: isize) {
+        let geo = self.geo;
         let tab = self.tab_mut();
         tab.view.top = tab.view.shift(&tab.doc, tab.view.top, amount);
+        tab.view.clamp_scroll(&tab.doc, geo);
+        self.reveal = false;
+    }
+
+    fn scroll_to_offset(&mut self, offset: usize) {
+        let geo = self.geo;
+        let tab = self.tab_mut();
+        tab.view.scroll_to_offset(&tab.doc, geo, offset);
         self.reveal = false;
     }
 
@@ -1459,6 +1477,23 @@ impl App {
             return;
         }
         let in_document = (geo.top..geo.top + geo.rows).contains(&y);
+        if down && in_document && geo.scrollbar_column() == Some(x) {
+            let tab = self.tab_mut();
+            if let Some(bar) = tab.view.scrollbar(&tab.doc, geo) {
+                let row = y - geo.top;
+                let grab = if (bar.start..bar.start + bar.length).contains(&row) {
+                    row - bar.start
+                } else {
+                    let grab = bar.length / 2;
+                    self.scroll_to_offset(bar.offset(row, grab));
+                    grab
+                };
+                self.drag = Some(Drag::Scrollbar { grab, row });
+                self.click = None;
+                self.status = None;
+                return;
+            }
+        }
         if down && in_document {
             self.status = None;
             let now = Instant::now();
@@ -1504,6 +1539,17 @@ impl App {
                 return;
             };
             self.click = None;
+            if let Drag::Scrollbar { grab, row } = drag {
+                let new_row = y.saturating_sub(geo.top).min(geo.rows - 1);
+                if new_row != row {
+                    let tab = self.tab_mut();
+                    if let Some(bar) = tab.view.scrollbar(&tab.doc, geo) {
+                        self.scroll_to_offset(bar.offset(new_row, grab));
+                        self.drag = Some(Drag::Scrollbar { grab, row: new_row });
+                    }
+                }
+                return;
+            }
             if !in_document {
                 self.scroll(if y < geo.top { -1 } else { 1 });
             }
@@ -1516,6 +1562,7 @@ impl App {
                 Drag::Line(start, end) => {
                     drag_range(start, end, Self::line_selection(&tab.doc, row))
                 }
+                Drag::Scrollbar { .. } => return,
             };
             tab.doc.select(Selection {
                 anchor: Some(anchor),

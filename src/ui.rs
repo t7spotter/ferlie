@@ -253,6 +253,7 @@ impl Palette {
 
 const HELP: &[(&str, &str)] = &[
     ("Click / drag", "Place the caret / select"),
+    ("Scrollbar", "Click to jump or drag to scroll"),
     ("Double / triple click", "Select a word / line"),
     ("Shift+Arrow", "Extend selection"),
     ("Ctrl+Left / Right", "Move by word"),
@@ -664,6 +665,27 @@ fn draw_document(buffer: &mut Buffer, app: &mut App, palette: &Palette) -> Optio
         }
         if row == caret && (left..right).contains(&caret_x) {
             cursor = Some(((geo.gutter + caret_x - left) as u16, y as u16));
+        }
+    }
+    if let Some((column, bar)) = geo
+        .scrollbar_column()
+        .zip(tab.view.scrollbar(&tab.doc, geo))
+    {
+        fill(buffer, rect(column, geo.top, 1, geo.rows), palette.bar);
+        for row in 0..geo.rows {
+            let (symbol, ink) = if (bar.start..bar.start + bar.length).contains(&row) {
+                ("▐", palette.accent)
+            } else {
+                ("│", palette.quiet)
+            };
+            put(
+                buffer,
+                column,
+                geo.top + row,
+                1,
+                symbol,
+                palette.bar.patch(ink),
+            );
         }
     }
     cursor

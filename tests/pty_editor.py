@@ -321,6 +321,19 @@ class EditorPTY(unittest.TestCase):
         session.assert_file(path, b"one Xtwo\n" + b"one two\n" * 21, output)
         self.finish(session)
 
+    def test_scrollbar_track_and_drag_keep_the_caret_in_place(self):
+        data = b"FIRST LINE\n" + b"middle\n" * 200 + b"LAST LINE\n"
+        session, path = self.start(data=data)
+        column, top, bottom = session.cols - 1, 3, session.rows - 2
+        self.assertIn("LAST LINE", plain(session.send(click(column, bottom))))
+
+        drag = mouse(0, column, bottom) + mouse(32, column, top) + mouse(0, column, top, release=True)
+        self.assertIn("FIRST LINE", plain(session.send(drag)))
+        self.assertIn("LAST LINE", plain(session.send(click(column, bottom))))
+        output = session.send(b"X" + control("s"))
+        session.assert_file(path, b"X" + data, output)
+        self.finish(session)
+
     def test_find_replace_all_and_go_to_line(self):
         session, path = self.start(data=b"cat dog\ncat dog\n")
         session.send(control("f"))

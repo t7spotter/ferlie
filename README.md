@@ -81,7 +81,7 @@ In **Open** and **Save as**, type a path to see matching suggestions. Type `/` t
 | Help / temporarily disable mouse capture | F1 / F2 |
 | Customize appearance | F6 |
 
-Click to place the caret. Drag to select. Double-click selects a word and triple-click selects a logical line. Use your terminal’s native Paste command for local clipboard text during SSH sessions. The editor reports which clipboard it used for copy and paste.
+Click to place the caret. Drag to select. Double-click selects a word and triple-click selects a logical line. For longer files, drag the scrollbar on the right or click its track to jump through the file. Use your terminal’s native Paste command for local clipboard text during SSH sessions. The editor reports which clipboard it used for copy and paste.
 
 Open **View → Appearance** to preview themes, accent colors, and editor layout. Choose **Apply** for this session or **Save as default** for future launches.
 

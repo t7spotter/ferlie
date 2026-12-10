@@ -10,6 +10,7 @@ ssh -t user@server ferlie /path/to/file
 | --- | --- |
 | Click, drag, double-click, triple-click | Place the caret, select text, select a word, or select a logical line |
 | Wheel | Scroll the viewport while keeping the caret in place |
+| Click or drag the scrollbar | Click the track to jump or drag the thumb to scroll. The caret stays in place. |
 | Shift+Arrow | Extend selection |
 | Ctrl+Left / Right | Move by word |
 | Home / End | Start / end of logical line |
