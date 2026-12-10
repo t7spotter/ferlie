@@ -32,6 +32,8 @@ struct Session {
     display: Terminal<Screen<Stdout>>,
     mouse: Option<bool>,
     enhanced: bool,
+    /// The terminal's erase character is ^H, so Ctrl+H is the Backspace key.
+    erase_is_ctrl_h: bool,
     _signals: Signals,
 }
 
@@ -70,11 +72,13 @@ impl Session {
         let signals = Signals::new()?;
         // Obtain the initial terminal size before altering the terminal.
         let display = Terminal::new(Screen::new(io::stdout()))?;
+        let erase_is_ctrl_h = erase_character() == Some(0x08);
         terminal::enable_raw_mode()?;
         let mut session = Self {
             display,
             mouse: None,
             enhanced: false,
+            erase_is_ctrl_h,
             _signals: signals,
         };
         execute!(
@@ -170,6 +174,15 @@ impl Session {
                             key.code = event::KeyCode::Char(ch.to_ascii_lowercase());
                         }
                     }
+                    if self.erase_is_ctrl_h
+                        && key.code == event::KeyCode::Char('h')
+                        && key.modifiers == event::KeyModifiers::CONTROL
+                    {
+                        key = event::KeyEvent::new(
+                            event::KeyCode::Backspace,
+                            event::KeyModifiers::NONE,
+                        );
+                    }
                     app.key(key);
                 }
                 Event::Paste(value) => app.paste_event(&value),
@@ -185,6 +198,14 @@ impl Session {
         }
         Ok(())
     }
+}
+
+/// The erase character configured for the terminal, as `stty erase` shows it.
+fn erase_character() -> Option<u8> {
+    // SAFETY: tcgetattr fills the zeroed structure or reports an error.
+    let mut settings: libc::termios = unsafe { std::mem::zeroed() };
+    (unsafe { libc::tcgetattr(libc::STDIN_FILENO, &mut settings) } == 0)
+        .then(|| settings.c_cc[libc::VERASE])
 }
 
 enum Input {

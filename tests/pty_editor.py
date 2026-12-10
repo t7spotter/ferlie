@@ -97,7 +97,7 @@ esac
 
 
 class Session:
-    def __init__(self, argv, directory, cols=80, rows=18, extra_env=None, blocked_signals=()):
+    def __init__(self, argv, directory, cols=80, rows=18, extra_env=None, blocked_signals=(), erase=None):
         self.events = []
         self.rows, self.cols = rows, cols
         self.start = time.monotonic()
@@ -112,6 +112,10 @@ class Session:
                 os.chdir(directory)
                 if blocked_signals:
                     signal.pthread_sigmask(signal.SIG_BLOCK, blocked_signals)
+                if erase is not None:
+                    settings = termios.tcgetattr(0)
+                    settings[6][termios.VERASE] = erase
+                    termios.tcsetattr(0, termios.TCSANOW, settings)
                 env = os.environ.copy()
                 for key in ("DISPLAY", "WAYLAND_DISPLAY", "SSH_TTY", "COLORTERM", "NO_COLOR", "FERLIE_NO_UPDATE_CHECK",
                             "FERLIE_TEST_CURL_LOG", "FERLIE_TEST_CURL_DELAY", "CARGO_HOME"):
@@ -548,6 +552,24 @@ class EditorPTY(unittest.TestCase):
         output = session.send(b">" + control("s"))
         session.assert_file(path, b"owl dog\n>owl fox\n", output)
         self.finish(session)
+
+    def test_backspace_that_sends_control_h(self):
+        path = self.work / "erase.txt"
+        path.write_bytes(b"abc\n")
+        session = Session([BINARY, path], self.work, erase=b"\x08")
+        self.addCleanup(session.close)
+        session.original[6][termios.VERASE] = b"\x08"
+        session.ready()
+        output = session.send(END + b"\x08" + control("s"))
+        session.assert_file(path, b"ab\n", output)
+        self.assertIn("Find and replace", plain(session.send(F4)))
+        session.send(b"\x1b", stop=lambda data: b"\x1b[?25h" in data)
+        self.finish(session)
+
+        default, _ = self.start(data=b"abc\n")
+        self.assertIn("Find and replace", plain(default.send(control("h"))))
+        default.send(b"\x1b", stop=lambda data: b"\x1b[?25h" in data)
+        self.finish(default)
 
     def test_conflict_confirmation_open_and_save_as(self):
         session, path = self.start(data=b"original\n")
