@@ -66,6 +66,10 @@ Open a new path and press **Ctrl+S** to create the file. **File → Save as** wr
 
 Click **×** on a tab to close it. Click **Close** after **Help** in the footer to quit Ferlie. Ferlie prompts you to save or discard any affected unsaved changes.
 
+To jump to a tab, hold **Control** on macOS or **Alt** on Linux and press **1–9** on the top row. Use **0** for tab 10. The terminal must forward the shortcut to Ferlie.
+
+In **Open** and **Save as**, type a path to see matching suggestions. Type `/` to browse from the root, `~/` for your home directory, or a relative path from your working directory. Use **Up** and **Down** to highlight a suggestion, then press **Tab** or **Enter**, or click it. Selecting a directory shows its contents. **Open** also suggests existing files. In **Save as**, type a new filename and press **Enter** to save.
+
 | Action | Shortcut |
 | --- | --- |
 | Save / quit / open | Ctrl+S / Ctrl+Q / Ctrl+O |

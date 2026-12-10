@@ -5,6 +5,7 @@ mod config;
 mod disk;
 mod document;
 mod layout;
+mod path_completion;
 mod search;
 mod syntax;
 mod terminal;

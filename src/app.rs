@@ -5,10 +5,13 @@ use crate::{
     disk::{self, Location},
     document::{binary_control, Document, Edit, Selection, MAX_TEXT_BYTES},
     layout::{Geometry, Row, View},
+    path_completion::{self, Completion},
     search::Search,
     syntax::Syntax,
 };
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use crossterm::event::{
+    KeyCode, KeyEvent, KeyEventState, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 use ropey::Rope;
 use std::{
     io,
@@ -19,6 +22,18 @@ use std::{
 use unicode_segmentation::UnicodeSegmentation;
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+const TAB_MODIFIER: KeyModifiers = if cfg!(target_os = "macos") {
+    KeyModifiers::CONTROL
+} else {
+    KeyModifiers::ALT
+};
+
+pub const NUMBERED_TAB_KEYS: &str = if cfg!(target_os = "macos") {
+    "Ctrl+1–9, Ctrl+0"
+} else {
+    "Alt+1–9, Alt+0"
+};
 
 pub struct Tab {
     pub doc: Document,
@@ -94,6 +109,7 @@ pub enum Action {
     PrevTab,
     NextTab,
     Field(usize, usize),
+    CompletePath(usize),
     Submit(usize),
     Confirm(usize),
 }
@@ -190,6 +206,10 @@ impl PromptKind {
     pub fn search(self) -> bool {
         matches!(self, Self::Find | Self::Replace)
     }
+
+    fn path(self) -> bool {
+        matches!(self, Self::Open | Self::SaveAs(_))
+    }
 }
 
 #[derive(Default)]
@@ -209,6 +229,10 @@ impl Field {
         let value: String = value.chars().filter(|ch| !ch.is_control()).collect();
         self.text.insert_str(self.cursor, &value);
         self.cursor += value.len();
+        self.finish_grapheme();
+    }
+
+    fn finish_grapheme(&mut self) {
         if let Some((start, _)) = self
             .text
             .grapheme_indices(true)
@@ -288,6 +312,70 @@ pub struct Prompt {
     pub focus: usize,
     origin: Selection,
     pub error: Option<String>,
+    pub completion: Option<Completion>,
+}
+
+impl Prompt {
+    fn refresh_paths(&mut self) {
+        if let Some(completion) = &mut self.completion {
+            let field = &self.fields[0];
+            let (text, cursor) = if field.all {
+                ("", 0)
+            } else {
+                (field.text.as_str(), field.cursor)
+            };
+            completion.refresh(text, cursor, matches!(self.kind, PromptKind::SaveAs(_)));
+        }
+    }
+
+    fn complete_path(&mut self, index: usize) -> bool {
+        let Some(completion) = &self.completion else {
+            return false;
+        };
+        let field = &mut self.fields[0];
+        if !completion.accept(index, &mut field.text, &mut field.cursor) {
+            return false;
+        }
+        field.finish_grapheme();
+        field.all = false;
+        self.focus = 0;
+        self.error = None;
+        self.refresh_paths();
+        true
+    }
+
+    fn completion_key(&mut self, key: KeyEvent) -> bool {
+        let Some(completion) = self.completion.as_mut().filter(|_| self.focus == 0) else {
+            return false;
+        };
+        match key.code {
+            KeyCode::Up | KeyCode::Down if !completion.choices.is_empty() => {
+                completion.move_selection(if key.code == KeyCode::Up { -1 } else { 1 });
+                true
+            }
+            KeyCode::Tab if key.modifiers.is_empty() => {
+                let field = &self.fields[0];
+                let index = completion
+                    .selected_or_exact_directory(&field.text, field.cursor)
+                    .unwrap_or(0);
+                self.complete_path(index)
+            }
+            KeyCode::Enter => {
+                let field = &self.fields[0];
+                if let Some(index) =
+                    completion.selected_or_exact_directory(&field.text, field.cursor)
+                {
+                    return self.complete_path(index);
+                }
+                if field.text.ends_with('/') {
+                    self.error = Some("Enter a filename after the slash.".into());
+                    return true;
+                }
+                false
+            }
+            _ => false,
+        }
+    }
 }
 
 pub enum Overlay {
@@ -490,6 +578,7 @@ impl App {
                     prompt.fields[prompt.focus].insert(value);
                     if prompt.focus == 0 {
                         self.update_search(&mut prompt);
+                        prompt.refresh_paths();
                     }
                 }
                 self.overlay = Some(Overlay::Prompt(prompt));
@@ -604,6 +693,7 @@ impl App {
             focus: 0,
             origin: self.tab().doc.selection(),
             error: None,
+            completion: kind.path().then(Completion::default),
         };
         if kind.search() {
             let tab = self.tab();
@@ -729,10 +819,10 @@ impl App {
         let text = &prompt.fields[0].text;
         let result = match prompt.kind {
             PromptKind::Open => self
-                .open(&expand_path(text))
+                .open(&path_completion::expand(text))
                 .map_err(|error| error.to_string()),
             PromptKind::SaveAs(pending) => {
-                let path = expand_path(text);
+                let path = path_completion::expand(text);
                 let index = match pending {
                     Pending::Close(index) => index,
                     _ => self.active,
@@ -1021,6 +1111,13 @@ impl App {
                     prompt.focus = index;
                     prompt.fields[index].all = false;
                     prompt.fields[index].cursor = position;
+                    prompt.refresh_paths();
+                    self.overlay = Some(Overlay::Prompt(prompt));
+                }
+            }
+            Action::CompletePath(index) => {
+                if let Some(Overlay::Prompt(mut prompt)) = old {
+                    prompt.complete_path(index);
                     self.overlay = Some(Overlay::Prompt(prompt));
                 }
             }
@@ -1050,6 +1147,10 @@ impl App {
         }
         match overlay {
             Overlay::Prompt(mut prompt) => {
+                if prompt.completion_key(key) {
+                    self.overlay = Some(Overlay::Prompt(prompt));
+                    return;
+                }
                 let fields = prompt.kind.fields().len();
                 let count = fields + prompt.kind.buttons().len();
                 match key.code {
@@ -1081,12 +1182,19 @@ impl App {
                     KeyCode::Char('g') if ctrl && prompt.kind.search() => {
                         self.find(&mut prompt, shift, None);
                     }
-                    _ if prompt.focus < fields
-                        && prompt.fields[prompt.focus].edit(key, &mut self.clipboard) =>
-                    {
-                        prompt.error = None;
-                        if prompt.focus == 0 {
-                            self.update_search(&mut prompt);
+                    _ if prompt.focus < fields => {
+                        let field = &mut prompt.fields[prompt.focus];
+                        let previous = (field.cursor, field.all);
+                        let edited = field.edit(key, &mut self.clipboard);
+                        let cursor_moved = previous != (field.cursor, field.all);
+                        if edited {
+                            prompt.error = None;
+                            if prompt.focus == 0 {
+                                self.update_search(&mut prompt);
+                            }
+                        }
+                        if prompt.focus == 0 && (edited || cursor_moved) {
+                            prompt.refresh_paths();
                         }
                     }
                     _ => {}
@@ -1199,6 +1307,12 @@ impl App {
             self.dialog_key(overlay, key);
             return;
         }
+        if let Some(index) = numbered_tab(key) {
+            if index < self.tabs.len() {
+                self.act(Action::Tab(index));
+            }
+            return;
+        }
         if ctrl && !alt {
             let action = match key.code {
                 KeyCode::Char('q') => Some(Action::Quit),
@@ -1266,6 +1380,7 @@ impl App {
 
     pub fn mouse(&mut self, mouse: MouseEvent) {
         let (x, y) = (usize::from(mouse.column), usize::from(mouse.row));
+        let position = (mouse.column, mouse.row).into();
         let wheel = match mouse.kind {
             MouseEventKind::ScrollUp => -3,
             MouseEventKind::ScrollDown => 3,
@@ -1285,6 +1400,17 @@ impl App {
                         .saturating_add_signed(wheel.signum())
                         .min(appearance::FOCUS_COUNT - 1);
                 }
+                Some(Overlay::Prompt(prompt))
+                    if self
+                        .overlay_area
+                        .is_some_and(|area| area.contains(position)) =>
+                {
+                    if let Some(completion) =
+                        prompt.completion.as_mut().filter(|_| prompt.focus == 0)
+                    {
+                        completion.move_selection(wheel.signum());
+                    }
+                }
                 Some(_) => {}
                 None => self.scroll(wheel),
             }
@@ -1296,7 +1422,6 @@ impl App {
         }
         let down = mouse.kind == MouseEventKind::Down(MouseButton::Left);
         if down {
-            let position = (mouse.column, mouse.row).into();
             let within = self
                 .overlay_area
                 .is_some_and(|area| area.contains(position));
@@ -1420,11 +1545,13 @@ fn drag_range(start: usize, end: usize, range: Range<usize>) -> (usize, usize) {
     }
 }
 
-fn expand_path(text: &str) -> PathBuf {
-    if let Some(rest) = text.strip_prefix("~/") {
-        if let Some(home) = std::env::var_os("HOME") {
-            return PathBuf::from(home).join(rest);
-        }
+fn numbered_tab(key: KeyEvent) -> Option<usize> {
+    if key.modifiers != TAB_MODIFIER || key.state.contains(KeyEventState::KEYPAD) {
+        return None;
     }
-    PathBuf::from(text)
+    match key.code {
+        KeyCode::Char(digit @ '1'..='9') => Some(digit as usize - '1' as usize),
+        KeyCode::Char('0') => Some(9),
+        _ => None,
+    }
 }

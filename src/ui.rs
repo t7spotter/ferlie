@@ -1,7 +1,9 @@
 mod appearance;
 
+const PATH_SUGGESTION_ROWS: usize = 6;
+
 use crate::{
-    app::{Action, App, Field, Hit, Menu, Overlay, Pending, Prompt},
+    app::{Action, App, Field, Hit, Menu, Overlay, Pending, Prompt, NUMBERED_TAB_KEYS},
     config::{Accent, Theme},
     layout::MASCOT_HEADER_ROWS,
 };
@@ -267,6 +269,7 @@ const HELP: &[(&str, &str)] = &[
     ("Ctrl+H or F4", "Find and replace · Tab to actions"),
     ("Ctrl+G", "Go to line or line:column"),
     ("Ctrl+Page Up / Down", "Switch tabs"),
+    (NUMBERED_TAB_KEYS, "Jump to tabs 1–9 or 10"),
     ("F2", "Toggle mouse for terminal selection"),
     ("F6", "Customize appearance"),
     ("F10", "Menus · Left / Right to switch"),
@@ -1017,6 +1020,84 @@ impl Dialog<'_> {
         }
         cursor
     }
+
+    fn path_prompt(&mut self, prompt: &mut Prompt) -> Option<(u16, u16)> {
+        let height = usize::from(self.area.height);
+        if height < 3 {
+            return self.prompt(prompt);
+        }
+        let width = usize::from(self.area.width);
+        let button_focused = prompt.focus > 0;
+        let reserved = if height >= 5 {
+            4
+        } else {
+            2 + usize::from(button_focused)
+        };
+        let completion = prompt.completion.as_mut().expect("path prompt");
+        let visible = completion.visible_choices(height.saturating_sub(reserved));
+
+        self.title(prompt.kind.title());
+        let field_x = if width > 24 { 7 } else { 1 };
+        if field_x > 1 {
+            self.text(1, 1, "Path", self.palette.quiet);
+        }
+        let cursor = self.field(0, 1, field_x, &prompt.fields[0], !button_focused);
+        let mut y = 2;
+        for index in visible.clone() {
+            let name = &completion.choices[index];
+            let style = if !button_focused && completion.selected == Some(index) {
+                self.palette.field.patch(self.palette.selected)
+            } else if name.ends_with('/') {
+                self.palette.field.patch(self.palette.accent)
+            } else {
+                self.palette.field
+            };
+            let room = width.saturating_sub(field_x + 1);
+            fill(
+                self.buffer,
+                rect(
+                    usize::from(self.area.x) + field_x,
+                    usize::from(self.area.y) + y,
+                    room,
+                    1,
+                ),
+                style,
+            );
+            self.text(field_x, y, &clipped(name, room), style);
+            self.hit(field_x, y, room, Action::CompletePath(index));
+            y += 1;
+        }
+        if y < height {
+            self.buttons(y, prompt.kind.buttons(), Some(0), Action::Submit);
+            y += 1;
+        }
+        if y < height {
+            let (hint, ink) = match &prompt.error {
+                Some(error) => (error.as_str(), self.palette.warning),
+                None if !visible.is_empty() && completion.selected.is_some() && !button_focused => {
+                    ("↑↓ Navigate   Tab/Enter Complete", self.palette.quiet)
+                }
+                None if !visible.is_empty() => ("↑↓ Navigate   Tab Complete", self.palette.quiet),
+                None if prompt.fields[0].text.is_empty() => {
+                    ("Type / to browse from root", self.palette.quiet)
+                }
+                None => ("Enter to submit the path", self.palette.quiet),
+            };
+            let total = completion.choices.len();
+            let count = if prompt.error.is_none() && !visible.is_empty() && visible.len() < total {
+                format!("{}–{}/{total}", visible.start + 1, visible.end)
+            } else {
+                String::new()
+            };
+            let mut room = width.saturating_sub(2);
+            if !count.is_empty() && count.width() + 2 < room {
+                self.text(width - count.width() - 1, y, &count, self.palette.quiet);
+                room -= count.width() + 2;
+            }
+            self.text(1, y, &clipped(hint, room), ink);
+        }
+        cursor
+    }
 }
 
 fn panel(area: Rect, width: usize, height: usize, below: bool) -> Rect {
@@ -1039,7 +1120,16 @@ fn draw_overlay(
 ) -> Option<(u16, u16)> {
     let overlay = app.overlay.as_mut()?;
     let bounds = match overlay {
-        Overlay::Prompt(prompt) => panel(area, 66, prompt.kind.fields().len() + 3, true),
+        Overlay::Prompt(prompt) => match &prompt.completion {
+            Some(completion) => {
+                let mut bounds = panel(area, 66, 4 + PATH_SUGGESTION_ROWS, true);
+                bounds.height = bounds
+                    .height
+                    .min((4 + completion.choices.len().min(PATH_SUGGESTION_ROWS)) as u16);
+                bounds
+            }
+            None => panel(area, 66, prompt.kind.fields().len() + 3, true),
+        },
         Overlay::Appearance(_) => panel(area, 76, if area.width < 68 { 21 } else { 15 }, false),
         Overlay::Confirm { .. } => panel(area, 47, 3, false),
         Overlay::Help { .. } => panel(area, 70, HELP.len() + 2, false),
@@ -1078,6 +1168,9 @@ fn draw_overlay(
         palette,
     };
     match overlay {
+        Overlay::Prompt(prompt) if prompt.completion.is_some() => {
+            return dialog.path_prompt(prompt)
+        }
         Overlay::Prompt(prompt) => return dialog.prompt(prompt),
         Overlay::Appearance(editor) => appearance::draw(&mut dialog, editor),
         Overlay::Confirm { pending, index } => {

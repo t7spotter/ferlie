@@ -22,6 +22,7 @@ ssh -t user@server ferlie /path/to/file
 | Ctrl+H or F4 | Find and replace. Tab moves between fields and **Next**, **Replace**, and **Replace all**. |
 | Ctrl+G | Go to a one-based line or `line:column` |
 | Ctrl+Page Up / Down | Switch tabs. Click a tab when your terminal uses these keys for its own tabs. |
+| macOS Control+1–9 / 0, Linux Alt+1–9 / 0 | Jump to tabs 1–9 or tab 10 with `0` when the terminal forwards the shortcut. |
 | F1 / Esc | Help / close a dialog or clear selection |
 | F2 | Toggle mouse capture |
 | F6 | Open Appearance. Arrow keys move and change values. Tab reaches Apply, Save as default, and Cancel. |

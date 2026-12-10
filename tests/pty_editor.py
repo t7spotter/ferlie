@@ -383,6 +383,57 @@ class EditorPTY(unittest.TestCase):
         self.assertEqual(path.read_bytes(), b"edit original\n")
         self.assertEqual(termios.tcgetattr(session.fd), session.original)
 
+    def test_platform_number_shortcuts_jump_to_tabs(self):
+        paths = [self.work / f"tab-{index}.txt" for index in range(1, 11)]
+        for path in paths:
+            path.write_bytes(b"original\n")
+        session = Session([BINARY, *paths], self.work)
+        self.addCleanup(session.close)
+        session.ready()
+        for digit, path in [("2", paths[1]), ("0", paths[9])]:
+            if platform.system() == "Darwin":
+                chord = f"\x1b[{ord(digit)};5u".encode()
+            else:
+                chord = b"\x1b" + digit.encode()
+            output = session.send(chord + b"X" + control("s"))
+            session.assert_file(path, b"Xoriginal\n", output)
+        self.assertEqual(paths[0].read_bytes(), b"original\n")
+        self.finish(session)
+
+    def test_save_path_completion_from_root_with_arrows_and_mouse(self):
+        (self.work / "pictures").mkdir()
+        destination = self.work / "projects" / "alpha farm"
+        destination.mkdir(parents=True)
+        (destination.parent / "zeta").mkdir()
+        session = Session([BINARY], self.work)
+        self.addCleanup(session.close)
+        session.ready()
+        session.send(b"draft" + control("s"))
+        self.assertIn("Tab Complete", plain(session.send(b"/")))
+        output = session.send(control("a") + paste(str(self.work) + "/p"))
+        self.assertIn("pictures/", plain(output))
+        self.assertIn("projects/", plain(output))
+        self.assertIn("alpha farm/", plain(session.send(DOWN * 2 + b"\r")))
+        session.send(click(15, 8))
+        output = session.send(b"final.txt\r")
+        session.assert_file(destination / "final.txt", b"draft", output)
+        self.finish(session)
+
+    def test_open_path_completion_with_tab_and_enter(self):
+        directory = self.work / "folder"
+        directory.mkdir()
+        path = directory / "café report.txt"
+        path.write_bytes(b"original\n")
+        session = Session([BINARY], self.work)
+        self.addCleanup(session.close)
+        session.ready()
+        output = session.send(control("o") + b"fo\t")
+        self.assertIn("café report.txt", plain(output))
+        session.send(b"caf" + DOWN + b"\r\r")
+        output = session.send(b"X" + control("s"))
+        session.assert_file(path, b"Xoriginal\n", output)
+        self.finish(session)
+
     @unittest.skipIf(os.geteuid() == 0, "root can bypass directory write permissions")
     def test_unwritable_parent_leaves_draft_and_original_intact(self):
         directory = self.work / "protected"
