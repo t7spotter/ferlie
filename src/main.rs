@@ -79,8 +79,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Launch, String> {
 }
 
 fn main() -> ExitCode {
-    let args: Vec<_> = env::args_os().skip(1).collect();
-    let result = match parse(args.iter().cloned()) {
+    let result = match parse(env::args_os().skip(1)) {
         Ok(Launch::Help) => {
             println!("{COMMAND} — terminal text editor\n\nUsage: {COMMAND} [+LINE[:COLUMN]] [--] [FILE …]\n       {COMMAND} --help | --version | --update | --uninstall\n\nLine and column start at 1. F1 opens help inside the editor.\n--update installs the latest GitHub release in place.\n--uninstall removes this executable and keeps configuration and recovery drafts.");
             return ExitCode::SUCCESS;
@@ -95,15 +94,25 @@ fn main() -> ExitCode {
             if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
                 Err("An interactive terminal is required. Use ssh -t for a remote command.".into())
             } else {
-                let notice = update::check_on_startup(&args);
                 app::App::new(paths, position).and_then(|mut app| {
+                    let update_check = app.config.update_check;
+                    let (notice, check) = update::start(update_check);
                     if let Some(notice) = notice {
-                        app.status = Some(match app.status {
-                            Some(status) => format!("{notice} · {status}"),
-                            None => notice.to_owned(),
+                        app.status = Some(match app.status.take() {
+                            Some(status) => format!("{status} · {notice}"),
+                            None => notice,
                         });
                     }
-                    terminal::run(app)
+                    let result = terminal::run(app);
+                    if let Some(check) = check {
+                        check.stop();
+                    }
+                    if result.is_ok() {
+                        if let Some(notice) = update::exit_notice(update_check) {
+                            let _ = writeln!(std::io::stderr(), "{notice}");
+                        }
+                    }
+                    result
                 })
             }
         }

@@ -1,42 +1,256 @@
-use crate::config::COMMAND;
+use crate::config::{self, COMMAND};
 use std::{
     env,
-    ffi::{OsStr, OsString},
-    fs,
-    io::{self, Write},
-    os::unix::{fs::MetadataExt, process::CommandExt},
-    path::PathBuf,
+    ffi::OsStr,
+    fs::{self, File, OpenOptions},
+    io::{self, Read, Write},
+    os::{
+        fd::AsRawFd,
+        unix::{ffi::OsStrExt, fs::MetadataExt, fs::OpenOptionsExt, process::CommandExt},
+    },
+    path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::{Arc, Mutex},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 const REPOSITORY: &str = "t7spotter/ferlie";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-const RESTARTED_VERSION: &str = "FERLIE_RESTARTED_VERSION";
-const CHECK_UNAVAILABLE: &str = "Update check unavailable";
-const UPDATE_LATER: &str = "Update anytime with ferlie --update";
+const DISABLE: &str = "FERLIE_NO_UPDATE_CHECK";
+const STATE_FILE: &str = "update-check";
+const NOTICE_FILE: &str = "update-notice";
+const LOCK_FILE: &str = "update-check.lock";
+const DAY: u64 = 24 * 60 * 60;
+/// A request cut short by a quick exit is retried after this delay, not on every launch.
+const RETRY: u64 = 60 * 60;
 
-pub fn check_on_startup(args: &[OsString]) -> Option<&'static str> {
-    if env::var_os(RESTARTED_VERSION).as_deref() == Some(OsStr::new(VERSION)) {
-        env::remove_var(RESTARTED_VERSION);
-        return None;
-    }
-    let (tag, newer) = match latest_release() {
-        Some(release) => release,
-        None => return Some(CHECK_UNAVAILABLE),
-    };
-    if !newer {
-        return None;
-    }
-    match ask_to_update(&tag) {
-        Ok(true) => Some(install_and_restart(&tag, args)),
-        Ok(false) => Some(UPDATE_LATER),
-        Err(_) => Some("Update prompt unavailable · run ferlie --update"),
+/// A background release check. Dropping the editor never waits for the network:
+/// [`Check::stop`] ends a request that is still running.
+pub struct Check {
+    request: Arc<Mutex<u32>>,
+}
+
+impl Check {
+    pub fn stop(self) {
+        if let Ok(request) = self.request.lock() {
+            if *request != 0 {
+                // SAFETY: the identifier belongs to an unreaped child. The checker clears
+                // it under this lock before reaping, so it cannot name another process.
+                unsafe { libc::kill(*request as libc::pid_t, libc::SIGKILL) };
+            }
+        }
     }
 }
 
-fn latest_release() -> Option<(String, bool)> {
+/// Starts a check at most once a day and returns a cached notice for the footer.
+pub fn start(enabled_in_config: bool) -> (Option<String>, Option<Check>) {
+    if !enabled_in_config || disabled_by_environment() || installation().is_none() {
+        return (None, None);
+    }
+    let Some(directory) = config::state_dir() else {
+        return (None, None);
+    };
+    let state = State::load(&directory.join(STATE_FILE));
+    let notice = state.newer().map(|version| {
+        format!(
+            "Ferlie {version} is available{}",
+            if updatable() {
+                " · run ferlie --update"
+            } else {
+                ""
+            }
+        )
+    });
+    if !state.due(now()) {
+        return (notice, None);
+    }
+    let request = Arc::new(Mutex::new(0));
+    let check = Check {
+        request: Arc::clone(&request),
+    };
+    let spawned = std::thread::Builder::new()
+        .name("update-check".into())
+        .spawn(move || check_in_background(&directory, &request));
+    (notice, spawned.ok().map(|_| check))
+}
+
+/// Returns the line to print after the editor exits, at most once a day per version.
+pub fn exit_notice(enabled_in_config: bool) -> Option<String> {
+    if !enabled_in_config || disabled_by_environment() || installation().is_none() {
+        return None;
+    }
+    let directory = config::state_dir()?;
+    let state = State::load(&directory.join(STATE_FILE));
+    let version = state.newer()?;
+    let path = directory.join(NOTICE_FILE);
+    let previous = read_small(&path).unwrap_or_default();
+    let time = now();
+    if let Some((shown, at)) = previous.trim().split_once(' ') {
+        if shown == version
+            && at
+                .parse::<u64>()
+                .is_ok_and(|at| at <= time && time - at < DAY)
+        {
+            return None;
+        }
+    }
+    let _ = write_atomically(&directory, &path, &format!("{version} {time}\n"));
+    Some(format!(
+        "Ferlie {version} is available (you have {VERSION}).{}",
+        if updatable() {
+            " Update: ferlie --update"
+        } else {
+            ""
+        }
+    ))
+}
+
+fn disabled_by_environment() -> bool {
+    let set = |value: Option<&str>| value.is_some_and(|value| !value.is_empty() && value != "0");
+    set(option_env!("FERLIE_NO_UPDATE_CHECK"))
+        || set(env::var_os(DISABLE).as_deref().and_then(OsStr::to_str))
+}
+
+fn check_in_background(directory: &Path, request: &Mutex<u32>) {
+    // Only one running editor checks. The lock disappears with its holder.
+    let Some(_lock) = lock(directory) else {
+        return;
+    };
+    let path = directory.join(STATE_FILE);
+    let mut state = State::load(&path);
+    if !state.due(now()) {
+        return;
+    }
+    state.attempted = Some(now());
+    let _ = write_atomically(directory, &path, &state.render());
+    match latest_release(request) {
+        Request::Interrupted => return,
+        Request::Failed => {}
+        Request::Found(tag) => state.latest = Some(tag),
+    }
+    state.checked = Some(now());
+    let _ = write_atomically(directory, &path, &state.render());
+}
+
+fn lock(directory: &Path) -> Option<File> {
+    fs::create_dir_all(directory).ok()?;
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(directory.join(LOCK_FILE))
+        .ok()?;
+    // SAFETY: the descriptor stays open for the duration of the call.
+    let locked = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0;
+    locked.then_some(file)
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |time| time.as_secs())
+}
+
+fn read_small(path: &Path) -> Option<String> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut text = String::new();
+    file.take(4096).read_to_string(&mut text).ok()?;
+    Some(text)
+}
+
+fn write_atomically(directory: &Path, path: &Path, text: &str) -> io::Result<()> {
+    fs::create_dir_all(directory)?;
+    let mut temp = tempfile::Builder::new()
+        .prefix(".update-")
+        .tempfile_in(directory)?;
+    temp.write_all(text.as_bytes())?;
+    temp.persist(path)?;
+    Ok(())
+}
+
+#[derive(Default, Debug, PartialEq, Eq)]
+struct State {
+    /// When a request last finished, successfully or not.
+    checked: Option<u64>,
+    /// When a request last started, even if the editor exited before it finished.
+    attempted: Option<u64>,
+    latest: Option<String>,
+}
+
+impl State {
+    fn load(path: &Path) -> Self {
+        read_small(path).map_or_else(Self::default, |text| Self::parse(&text))
+    }
+
+    /// Ignores unknown or malformed lines so a damaged file only triggers a new check.
+    fn parse(text: &str) -> Self {
+        let mut state = Self::default();
+        for line in text.lines() {
+            match line.split_once('=') {
+                Some(("checked", value)) => state.checked = value.trim().parse().ok(),
+                Some(("attempted", value)) => state.attempted = value.trim().parse().ok(),
+                Some(("latest", value)) if release_version(value.trim()).is_some() => {
+                    state.latest = Some(value.trim().to_owned());
+                }
+                _ => {}
+            }
+        }
+        state
+    }
+
+    fn render(&self) -> String {
+        let mut text = String::new();
+        if let Some(checked) = self.checked {
+            text.push_str(&format!("checked={checked}\n"));
+        }
+        if let Some(attempted) = self.attempted {
+            text.push_str(&format!("attempted={attempted}\n"));
+        }
+        if let Some(latest) = &self.latest {
+            text.push_str(&format!("latest={latest}\n"));
+        }
+        text
+    }
+
+    fn due(&self, now: u64) -> bool {
+        let elapsed =
+            |time: Option<u64>, period| time.is_none_or(|time| time > now || now - time >= period);
+        elapsed(self.checked, DAY) && elapsed(self.attempted, RETRY)
+    }
+
+    /// The cached release version when it is newer than this build.
+    fn newer(&self) -> Option<&str> {
+        let tag = self.latest.as_deref()?;
+        let remote = release_version(tag)?;
+        let current = [
+            env!("CARGO_PKG_VERSION_MAJOR").parse().ok()?,
+            env!("CARGO_PKG_VERSION_MINOR").parse().ok()?,
+            env!("CARGO_PKG_VERSION_PATCH").parse().ok()?,
+        ];
+        let newer =
+            remote > current || (remote == current && !env!("CARGO_PKG_VERSION_PRE").is_empty());
+        newer.then(|| tag.trim_start_matches('v'))
+    }
+}
+
+enum Request {
+    Found(String),
+    Failed,
+    Interrupted,
+}
+
+fn latest_release(request: &Mutex<u32>) -> Request {
     let releases = format!("https://github.com/{REPOSITORY}/releases");
-    let result = Command::new("curl")
+    let child = Command::new("curl")
         .args([
             "--disable",
             "--proto",
@@ -48,7 +262,7 @@ fn latest_release() -> Option<(String, bool)> {
             "--fail",
             "--silent",
             "--max-time",
-            "2",
+            "5",
             "--max-redirs",
             "3",
             "--output",
@@ -58,23 +272,40 @@ fn latest_release() -> Option<(String, bool)> {
         ])
         .arg(format!("{releases}/latest"))
         .stdin(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    if !result.status.success() {
-        return None;
+        .spawn();
+    let Ok(mut child) = child else {
+        return Request::Failed;
+    };
+    if let Ok(mut current) = request.lock() {
+        *current = child.id();
     }
-    let url = std::str::from_utf8(&result.stdout).ok()?.trim();
-    let tag = url.strip_prefix(&format!("{releases}/tag/"))?;
-    let remote = stable_version(tag.strip_prefix('v')?)?;
-    let current = [
-        env!("CARGO_PKG_VERSION_MAJOR").parse().ok()?,
-        env!("CARGO_PKG_VERSION_MINOR").parse().ok()?,
-        env!("CARGO_PKG_VERSION_PATCH").parse().ok()?,
-    ];
-    let newer =
-        remote > current || (remote == current && !env!("CARGO_PKG_VERSION_PRE").is_empty());
-    Some((tag.to_owned(), newer))
+    let mut output = String::new();
+    if let Some(mut stdout) = child.stdout.take() {
+        let _ = stdout.by_ref().take(4096).read_to_string(&mut output);
+    }
+    if let Ok(mut current) = request.lock() {
+        *current = 0;
+    }
+    let status = match child.wait() {
+        Ok(status) => status,
+        Err(_) => return Request::Failed,
+    };
+    if status.code().is_none() {
+        return Request::Interrupted;
+    }
+    if !status.success() {
+        return Request::Failed;
+    }
+    match output.trim().strip_prefix(&format!("{releases}/tag/")) {
+        Some(tag) if release_version(tag).is_some() => Request::Found(tag.to_owned()),
+        _ => Request::Failed,
+    }
+}
+
+fn release_version(tag: &str) -> Option<[u64; 3]> {
+    stable_version(tag.strip_prefix('v')?)
 }
 
 fn stable_version(text: &str) -> Option<[u64; 3]> {
@@ -82,7 +313,8 @@ fn stable_version(text: &str) -> Option<[u64; 3]> {
     let mut version = [0; 3];
     for part in &mut version {
         let digits = numbers.next()?;
-        if !digits.bytes().all(|byte| byte.is_ascii_digit())
+        if digits.is_empty()
+            || !digits.bytes().all(|byte| byte.is_ascii_digit())
             || (digits.len() > 1 && digits.starts_with('0'))
         {
             return None;
@@ -92,51 +324,56 @@ fn stable_version(text: &str) -> Option<[u64; 3]> {
     numbers.next().is_none().then_some(version)
 }
 
-fn ask_to_update(tag: &str) -> io::Result<bool> {
-    let mut stdout = io::stdout();
-    writeln!(
-        stdout,
-        "Ferlie {tag} is available (installed version {VERSION})."
-    )?;
-    let mut answer = String::new();
-    loop {
-        write!(stdout, "Update now? [y/N] ")?;
-        stdout.flush()?;
-        answer.clear();
-        io::stdin().read_line(&mut answer)?;
-        match answer.trim().to_ascii_lowercase().as_str() {
-            "y" | "yes" => return Ok(true),
-            "n" | "no" | "" => return Ok(false),
-            _ => writeln!(stdout, "Enter Y to update or N to continue.")?,
-        }
+/// Names the package manager that owns an executable, if any.
+fn package_manager(path: &Path, cargo_bin: Option<&Path>) -> Option<&'static str> {
+    let text = path.as_os_str().as_bytes();
+    let contains = |needle: &[u8]| text.windows(needle.len()).any(|window| window == needle);
+    if contains(b"/Cellar/")
+        || path.starts_with("/opt/homebrew")
+        || path.starts_with("/home/linuxbrew")
+    {
+        Some("Homebrew")
+    } else if path.starts_with("/nix") {
+        Some("Nix")
+    } else if path.starts_with("/snap") {
+        Some("Snap")
+    } else if cargo_bin.is_some_and(|bin| path.starts_with(bin)) {
+        Some("Cargo")
+    } else if (path.starts_with("/usr") && !path.starts_with("/usr/local"))
+        || path.starts_with("/bin")
+        || path.starts_with("/sbin")
+    {
+        Some("your system package manager")
+    } else {
+        None
     }
 }
 
-fn install_and_restart(tag: &str, args: &[OsString]) -> &'static str {
-    let path = match install_release(tag) {
-        Ok(path) => path,
-        Err(error) => {
-            eprintln!("{COMMAND}: {error}");
-            return "Update failed · retry with ferlie --update";
-        }
-    };
-    let error = Command::new(path)
-        .args(args)
-        .env(RESTARTED_VERSION, tag.trim_start_matches('v'))
-        .exec();
-    eprintln!("{COMMAND}: Could not restart after installing {tag} · {error}");
-    "Update installed · reopen Ferlie to use it"
+fn cargo_bin() -> Option<PathBuf> {
+    env::var_os("CARGO_HOME")
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".cargo")))
+        .map(|home| home.join("bin"))
+        .and_then(|bin| fs::canonicalize(bin).ok())
 }
 
-fn install_release(tag: &str) -> io::Result<PathBuf> {
-    let (path, mut installer) = installer(tag)?;
-    let status = installer.status()?;
-    if !status.success() {
-        return Err(io::Error::other(format!(
-            "Update installer exited with {status}."
-        )));
-    }
-    Ok(path)
+/// The canonical path of a copy that Ferlie manages itself. `None` for package-managed copies.
+fn installation() -> Option<PathBuf> {
+    let path = fs::canonicalize(env::current_exe().ok()?).ok()?;
+    package_manager(&path, cargo_bin().as_deref())
+        .is_none()
+        .then_some(path)
+}
+
+fn updatable() -> bool {
+    installed_executable().is_ok_and(|(path, _)| {
+        path.parent().is_some_and(|directory| {
+            let mut bytes = directory.as_os_str().as_bytes().to_vec();
+            bytes.push(0);
+            // SAFETY: the path is NUL-terminated and outlives the call.
+            unsafe { libc::access(bytes.as_ptr().cast(), libc::W_OK) == 0 }
+        })
+    })
 }
 
 fn installer(version: &str) -> io::Result<(PathBuf, Command)> {
@@ -181,6 +418,15 @@ pub fn uninstall() -> io::Result<()> {
 
 fn installed_executable() -> io::Result<(PathBuf, fs::Metadata)> {
     let path = env::current_exe()?;
+    if let Some(manager) = fs::canonicalize(&path)
+        .ok()
+        .and_then(|real| package_manager(&real, cargo_bin().as_deref()))
+    {
+        return Err(io::Error::other(format!(
+            "{} is managed by {manager}. Use {manager} to update or remove it.",
+            path.display()
+        )));
+    }
     let expected = || {
         io::Error::other(format!(
             "Expected a regular {COMMAND} executable at {}.",
@@ -204,4 +450,92 @@ fn installed_executable() -> io::Result<(PathBuf, fs::Metadata)> {
         }
     }
     Ok((path, target))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn damaged_state_only_triggers_a_new_check() {
+        assert_eq!(
+            State::parse("\u{0}garbage\nchecked=soon\nlatest=9\n"),
+            State::default()
+        );
+        let state = State::parse("checked=100\nattempted=150\nlatest=v9.1.0\nunknown=1\n");
+        assert_eq!(state.checked, Some(100));
+        assert_eq!(state.attempted, Some(150));
+        assert_eq!(State::parse(&state.render()), state);
+        assert_eq!(state.newer(), Some("9.1.0"));
+        assert_eq!(State::parse("latest=v0.0.1\n").newer(), None);
+    }
+
+    #[test]
+    fn checks_once_a_day_and_after_clock_changes() {
+        let state = State {
+            checked: Some(1_000_000),
+            ..State::default()
+        };
+        assert!(State::default().due(5));
+        assert!(!state.due(1_000_000 + DAY - 1));
+        assert!(state.due(1_000_000 + DAY));
+        assert!(state.due(999_999));
+
+        // An interrupted request waits an hour, then retries before the day is over.
+        let interrupted = State {
+            attempted: Some(1_000_000),
+            ..State::default()
+        };
+        assert!(!interrupted.due(1_000_000 + RETRY - 1));
+        assert!(interrupted.due(1_000_000 + RETRY));
+        let both = State {
+            checked: Some(1_000_000),
+            attempted: Some(1_000_000 + DAY),
+            ..State::default()
+        };
+        assert!(!both.due(1_000_000 + DAY + 1));
+        assert!(both.due(1_000_000 + DAY + RETRY));
+    }
+
+    #[test]
+    fn release_tags_must_be_stable_versions() {
+        assert_eq!(release_version("v1.20.3"), Some([1, 20, 3]));
+        for tag in [
+            "1.2.3",
+            "v1.2",
+            "v1.2.3-rc.1",
+            "v01.2.3",
+            "v1..3",
+            "v1.2.3.4",
+        ] {
+            assert_eq!(release_version(tag), None, "{tag}");
+        }
+    }
+
+    #[test]
+    fn package_managed_copies_are_left_to_their_manager() {
+        let cargo = Path::new("/home/ada/.cargo/bin");
+        for (path, manager) in [
+            (
+                "/opt/homebrew/Cellar/ferlie/0.5.0/bin/ferlie",
+                Some("Homebrew"),
+            ),
+            (
+                "/usr/local/Cellar/ferlie/0.5.0/bin/ferlie",
+                Some("Homebrew"),
+            ),
+            ("/home/ada/.cargo/bin/ferlie", Some("Cargo")),
+            ("/nix/store/abc-ferlie/bin/ferlie", Some("Nix")),
+            ("/usr/bin/ferlie", Some("your system package manager")),
+            ("/usr/local/bin/ferlie", None),
+            ("/home/ada/.local/bin/ferlie", None),
+            ("/usr2/ferlie", None),
+        ] {
+            assert_eq!(
+                package_manager(Path::new(path), Some(cargo)),
+                manager,
+                "{path}"
+            );
+        }
+    }
 }

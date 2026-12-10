@@ -3,7 +3,6 @@
 import codecs
 import errno
 import fcntl
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -69,6 +68,7 @@ def release_responder(directory):
     if not curl.exists():
         curl.write_text("""#!/bin/sh
 set -eu
+[ -z "${FERLIE_TEST_CURL_LOG:-}" ] || printf '%s\\n' "$$" >> "$FERLIE_TEST_CURL_LOG"
 destination=
 while [ "$#" -gt 1 ]; do
     case "$1" in
@@ -79,7 +79,11 @@ done
 release=https://github.com/t7spotter/ferlie/releases
 case "$1" in
     "$release/latest")
-        [ "$FERLIE_TEST_TAG" != offline ] || exit 28
+        case "$FERLIE_TEST_TAG" in
+            offline) exit 28 ;;
+            hang) exec sleep 60 ;;
+        esac
+        sleep "${FERLIE_TEST_CURL_DELAY:-0}"
         printf '%s/tag/%s' "$release" "$FERLIE_TEST_TAG"
         ;;
     "$release/download/$FERLIE_TEST_TAG/"*)
@@ -109,7 +113,8 @@ class Session:
                 if blocked_signals:
                     signal.pthread_sigmask(signal.SIG_BLOCK, blocked_signals)
                 env = os.environ.copy()
-                for key in ("DISPLAY", "WAYLAND_DISPLAY", "SSH_TTY", "COLORTERM", "NO_COLOR", "FERLIE_RESTARTED_VERSION"):
+                for key in ("DISPLAY", "WAYLAND_DISPLAY", "SSH_TTY", "COLORTERM", "NO_COLOR", "FERLIE_NO_UPDATE_CHECK",
+                            "FERLIE_TEST_CURL_LOG", "FERLIE_TEST_CURL_DELAY", "CARGO_HOME"):
                     env.pop(key, None)
                 env.update(TERM="xterm-256color", XDG_CONFIG_HOME=str(directory / "config"),
                            XDG_STATE_HOME=str(directory / "state"), SSH_CONNECTION="pty-fixture",
@@ -239,56 +244,191 @@ class EditorPTY(unittest.TestCase):
         self.assertIn(b"\x1b[?1049l", output)
         self.assertEqual(termios.tcgetattr(session.fd), session.original)
 
-    def test_startup_update_declined(self):
-        path = self.work / "example.txt"
-        path.write_text("example\n")
-        session = Session([BINARY, path], self.work, extra_env={"FERLIE_TEST_TAG": "v9.0.0"})
+    def update_session(self, tag="v9.0.0", binary=BINARY, args=(), **env):
+        log = self.work / "curl.log"
+        session = Session([binary, *args], self.work,
+                          extra_env={"FERLIE_TEST_TAG": tag, "FERLIE_TEST_CURL_LOG": str(log), **env})
         self.addCleanup(session.close)
-        prompt = session.read(stop=lambda data: b"[y/N]" in data)
-        self.assertIn(b"Ferlie v9.0.0 is available", prompt)
-        os.write(session.fd, b"N\n")
-        self.assertIn("Update anytime with ferlie --update", plain(session.ready()))
-        self.finish(session)
+        # Startup must never wait for the release check.
+        output = session.read(timeout=2, stop=lambda data: b"\x1b[?25h" in data)
+        self.assertIn(b"\x1b[?25h", output, "startup waited for the network")
+        self.assertNotIn(b"[y/N]", output)
+        return session, output
 
-    def test_startup_update_restarts_with_the_original_arguments(self):
-        installed = self.work / "ferlie"
-        shutil.copy2(BINARY, installed)
-        path = self.work / "example file.txt"
-        assets = self.work / "release-assets"
-        assets.mkdir()
-        system = {"Linux": "linux", "Darwin": "macos"}[platform.system()]
-        arch = {"x86_64": "x86_64", "arm64": "arm64", "aarch64": "arm64"}[platform.machine()]
-        asset = f"{system}-{arch}"
-        updated = b"#!/bin/sh\nprintf 'Reopened %s at %s\\n' \"$2\" \"$1\"\n"
-        (assets / asset).write_bytes(updated)
-        (assets / f"{asset}.sha256").write_text(f"{hashlib.sha256(updated).hexdigest()}  {asset}\n")
-        session = Session([installed, "+2:1", path], self.work, extra_env={"FERLIE_TEST_TAG": "v9.0.0"})
-        self.addCleanup(session.close)
-        self.assertIn(b"[y/N]", session.read(stop=lambda data: b"[y/N]" in data))
-        os.write(session.fd, b"Y\n")
+    def curl_calls(self):
+        log = self.work / "curl.log"
+        return log.read_text().split() if log.exists() else []
+
+    def update_state(self):
+        path = self.work / "state" / "ferlie" / "update-check"
+        return path.read_text(errors="replace") if path.is_file() and not path.is_symlink() else ""
+
+    def wait_until(self, condition, timeout=4):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if condition():
+                return
+            time.sleep(0.02)
+        self.fail("condition was not reached")
+
+    def quit_cleanly(self, session):
+        os.write(session.fd, control("q"))
         code, output = session.wait()
         self.assertEqual(code, 0, plain(output))
-        self.assertIn(f"Reopened {path} at +2:1", plain(output))
-        self.assertEqual(installed.read_bytes(), updated)
-        self.assertEqual(termios.tcgetattr(session.fd), session.original)
+        return plain(output)
 
-    def test_offline_startup_opens_the_editor(self):
-        session = Session([BINARY], self.work, extra_env={"FERLIE_TEST_TAG": "offline"})
-        self.addCleanup(session.close)
-        output = session.ready()
-        self.assertIn("Update check unavailable", plain(output))
-        self.finish(session)
-
-    def test_failed_startup_update_opens_the_existing_editor(self):
-        installed = self.work / "ferlie"
+    def test_update_check_runs_in_background_and_notices_once_a_day(self):
+        # --update can replace only a copy in a writable folder.
+        installed = self.work / "bin" / "ferlie"
+        installed.parent.mkdir()
         shutil.copy2(BINARY, installed)
-        session = Session([installed], self.work, extra_env={"FERLIE_TEST_TAG": "v9.0.0"})
-        self.addCleanup(session.close)
-        self.assertIn(b"[y/N]", session.read(stop=lambda data: b"[y/N]" in data))
-        os.write(session.fd, b"y\n")
-        self.assertIn("Update failed · retry with ferlie --update", plain(session.ready()))
-        self.assertEqual(installed.read_bytes(), BINARY.read_bytes())
-        self.finish(session)
+        session, _ = self.update_session(binary=installed)
+        self.wait_until(lambda: "latest=v9.0.0" in self.update_state())
+        output = self.quit_cleanly(session)
+        self.assertIn("Ferlie 9.0.0 is available (you have", output)
+        self.assertIn("Update: ferlie --update", output)
+
+        second, startup = self.update_session(binary=installed)
+        self.assertIn("Ferlie 9.0.0 is available · run ferlie --update", plain(startup))
+        self.assertNotIn("you have", self.quit_cleanly(second))
+        self.assertEqual(len(self.curl_calls()), 1)
+
+        # A copy that --update cannot replace still hears about the release.
+        (self.work / "state" / "ferlie" / "update-notice").unlink()
+        installed.parent.chmod(0o555)
+        self.addCleanup(installed.parent.chmod, 0o755)
+        if os.access(installed.parent, os.W_OK):
+            return
+        third, startup = self.update_session(binary=installed)
+        self.assertIn("Ferlie 9.0.0 is available", plain(startup))
+        self.assertNotIn("ferlie --update", plain(startup))
+        output = self.quit_cleanly(third)
+        self.assertIn("Ferlie 9.0.0 is available (you have", output)
+        self.assertNotIn("Update:", output)
+
+    def test_offline_unavailable_and_hanging_networks_stay_silent(self):
+        for tag, env in [("offline", {}), ("v9.0.0", {"PATH": "/nonexistent"}), ("hang", {})]:
+            with self.subTest(tag=tag, env=env):
+                state = self.work / "state"
+                shutil.rmtree(state, ignore_errors=True)
+                (self.work / "curl.log").unlink(missing_ok=True)
+                session, startup = self.update_session(tag, **env)
+                if tag == "hang":
+                    self.wait_until(lambda: self.curl_calls())
+                else:
+                    self.wait_until(lambda: "checked=" in self.update_state())
+                started = time.monotonic()
+                output = self.quit_cleanly(session)
+                self.assertLess(time.monotonic() - started, 3, "quitting waited for the network")
+                for text in (plain(startup), output):
+                    self.assertNotIn("available", text)
+                    self.assertNotIn("Update check", text)
+                for pid in map(int, self.curl_calls()):
+                    self.wait_until(lambda: not process_running(pid))
+                if tag == "hang":
+                    # An interrupted request records only when it started.
+                    self.assertRegex(self.update_state(), r"^attempted=\d+\n$")
+                else:
+                    self.assertNotIn("latest=", self.update_state())
+
+    def test_short_sessions_retry_hourly_and_concurrent_editors_check_once(self):
+        session, _ = self.update_session("hang")
+        self.wait_until(lambda: len(self.curl_calls()) == 1)
+        self.quit_cleanly(session)
+        attempted = self.update_state()
+        self.assertRegex(attempted, r"^attempted=\d+\n$")
+        # A second short session within the hour makes no request.
+        session, _ = self.update_session("hang")
+        time.sleep(0.5)
+        self.quit_cleanly(session)
+        self.assertEqual(len(self.curl_calls()), 1)
+        # After an hour the interrupted check is retried.
+        state = self.work / "state" / "ferlie" / "update-check"
+        state.write_text(f"attempted={int(time.time()) - 3601}\n")
+        session, _ = self.update_session("hang")
+        self.wait_until(lambda: len(self.curl_calls()) == 2)
+        self.quit_cleanly(session)
+
+        state.unlink()
+        (self.work / "curl.log").unlink()
+        first, _ = self.update_session(FERLIE_TEST_CURL_DELAY="1")
+        second, _ = self.update_session(FERLIE_TEST_CURL_DELAY="1")
+        self.wait_until(lambda: "latest=v9.0.0" in self.update_state())
+        self.quit_cleanly(first)
+        self.quit_cleanly(second)
+        self.assertEqual(len(self.curl_calls()), 1)
+
+    def test_release_requests_end_with_the_editor(self):
+        for ending in ("quit", "SIGTERM", "hangup"):
+            with self.subTest(ending=ending):
+                shutil.rmtree(self.work / "state", ignore_errors=True)
+                (self.work / "curl.log").unlink(missing_ok=True)
+                session, _ = self.update_session("hang")
+                self.wait_until(lambda: self.curl_calls())
+                session.send(b"unsaved ")
+                if ending == "quit":
+                    os.write(session.fd, control("q") + b"\x1b[C\r")
+                    session.wait()
+                elif ending == "SIGTERM":
+                    os.kill(session.pid, signal.SIGTERM)
+                    session.wait()
+                else:
+                    session.hangup()
+                    self.assertIsNotNone(session.exit_code_after_hangup())
+                (pid,) = map(int, self.curl_calls())
+                self.wait_until(lambda: not process_running(pid), timeout=2)
+
+    def test_damaged_symlinked_and_unwritable_state_is_ignored(self):
+        state = self.work / "state" / "ferlie"
+        state.mkdir(parents=True)
+        (state / "update-check").write_bytes(b"\xff\x00checked=tomorrow\nlatest=v9\n")
+        session, _ = self.update_session()
+        self.wait_until(lambda: "latest=v9.0.0" in self.update_state())
+        self.quit_cleanly(session)
+
+        victim = self.work / "victim.txt"
+        victim.write_text("keep\n")
+        (state / "update-check").unlink()
+        (state / "update-check").symlink_to(victim)
+        session, _ = self.update_session("v9.1.0")
+        self.wait_until(lambda: "latest=v9.1.0" in self.update_state())
+        self.quit_cleanly(session)
+        self.assertEqual(victim.read_text(), "keep\n")
+
+        (state / "update-check").unlink()
+        (state / "update-check").mkdir()
+        (state / "update-notice").unlink()
+        (state / "update-notice").mkdir()
+        session, _ = self.update_session("v9.2.0")
+        self.wait_until(lambda: len(self.curl_calls()) == 3)
+        self.assertNotIn("available", self.quit_cleanly(session))
+
+    def test_opt_outs_and_package_managed_copies_skip_update_checks(self):
+        state = self.work / "state" / "ferlie"
+        state.mkdir(parents=True)
+        (state / "update-check").write_text(f"checked={int(time.time())}\nlatest=v9.0.0\n")
+        config = self.work / "config" / "ferlie"
+        config.mkdir(parents=True)
+        managed = self.work / "Cellar" / "ferlie" / "0.5.0" / "bin" / "ferlie"
+        managed.parent.mkdir(parents=True)
+        shutil.copy2(BINARY, managed)
+        for binary, env, settings in [
+            (BINARY, {"FERLIE_NO_UPDATE_CHECK": "1"}, ""),
+            (BINARY, {}, "update_check = false\n"),
+            (managed, {}, ""),
+        ]:
+            with self.subTest(binary=binary, env=env, settings=settings):
+                (config / "config.toml").write_text(settings)
+                (state / "update-check").write_text("latest=v9.0.0\n")
+                session, startup = self.update_session(binary=binary, **env)
+                time.sleep(0.3)
+                output = self.quit_cleanly(session)
+                for text in (plain(startup), output):
+                    self.assertNotIn("available", text)
+                self.assertEqual(self.curl_calls(), [])
+        result = subprocess.run([managed, "--update"], capture_output=True, text=True, timeout=10)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("managed by Homebrew", result.stderr)
 
     def test_drag_copy_cut_internal_paste_and_undo(self):
         session, path = self.start(data=b"alpha beta\ngamma delta\n")

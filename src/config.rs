@@ -64,6 +64,7 @@ pub struct Config {
     pub syntax: bool,
     pub spaces: bool,
     pub osc52: bool,
+    pub update_check: bool,
 }
 
 impl Default for Config {
@@ -82,6 +83,7 @@ impl Default for Config {
             syntax: true,
             spaces: false,
             osc52: false,
+            update_check: true,
         }
     }
 }
@@ -109,6 +111,10 @@ pub fn path() -> Option<PathBuf> {
 }
 
 pub fn recovery_dir() -> Option<PathBuf> {
+    state_dir().map(|state| state.join("recovery"))
+}
+
+pub fn state_dir() -> Option<PathBuf> {
     let xdg = env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute());
@@ -121,7 +127,7 @@ pub fn recovery_dir() -> Option<PathBuf> {
             }
         })
     })?;
-    Some(base.join(COMMAND).join("recovery"))
+    Some(base.join(COMMAND))
 }
 
 impl Config {
