@@ -1,5 +1,13 @@
 # Ferlie changelog
 
+## 0.4.0
+
+- Stabilize punctuation when repainting lines with mixed right-to-left and left-to-right text.
+- Install with a single command. The installer uses Ferlie’s official repository by default and supports `--repo` overrides.
+- Check for a newer release at startup and ask before installing it.
+- Complete paths in **Open** and **Save as**. Jump to numbered tabs with Control on macOS or Alt on Linux.
+- Drag the scrollbar or click its track to move through a long file while keeping the caret in place.
+
 ## 0.3.0
 
 - Run `ferlie --update` to update the standalone executable you launched to the latest verified GitHub release. The updater preserves configuration and recovery drafts.
