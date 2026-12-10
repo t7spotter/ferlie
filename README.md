@@ -28,7 +28,7 @@ The installer selects an x86_64 or ARM64 binary, verifies its SHA-256 checksum, 
 
 ### Update or uninstall
 
-Run `ferlie --update` to update a standalone installation to the latest GitHub release. Ferlie updates the executable you launch and verifies the download before replacing it. This works over SSH without an interactive terminal and keeps your config and recovery drafts. Run `ferlie --version` to check the installed version.
+In Ferlie 0.3.0 and later, run `ferlie --update` to update a standalone installation to the latest GitHub release. Ferlie updates the executable you launch and verifies the download before replacing it. This works over SSH without an interactive terminal and keeps your config and recovery drafts. Run `ferlie --version` to check the installed version.
 
 If your binary predates `--update`, rerun the latest-release install command with the same `--bin-dir` you used originally. For a Cargo-managed installation, rerun the Cargo install command with `--force`.
 
