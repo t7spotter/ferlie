@@ -8,20 +8,9 @@ A small, mouse-friendly terminal editor for Linux and macOS. Open a file, click 
 
 ## Install
 
-### Build from source
-
-Build from source while the repository is private and the first release is pending. You’ll need Rust 1.88 or newer and a GitHub CLI session with access to the repository.
-
-```sh
-gh repo clone t7spotter/ferlie
-cd ferlie
-cargo install --locked --path .
-ferlie --version
-```
-
 ### Install a release binary
 
-The commands below will work once the repository is public and the first release is available. [GitHub Releases](https://github.com/t7spotter/ferlie/releases)
+Install the latest release on Linux or macOS. [GitHub Releases](https://github.com/t7spotter/ferlie/releases)
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/t7spotter/ferlie/main/install.sh | sh -s -- --repo t7spotter/ferlie
@@ -35,7 +24,22 @@ less install.sh
 sh install.sh --repo t7spotter/ferlie --version v0.1.0
 ```
 
-The installer selects a Linux or macOS binary for x86_64 or ARM64, verifies its SHA-256 checksum, and installs it to `$XDG_BIN_HOME` or `~/.local/bin`. Pass `--bin-dir /your/bin` to choose another directory. To upgrade, rerun the installer. To uninstall, run `sh install.sh --uninstall` with the same `--bin-dir` if you supplied one. Config and recovery files stay in your user directories.
+The installer selects an x86_64 or ARM64 binary, verifies its SHA-256 checksum, and installs it to `$XDG_BIN_HOME` or `~/.local/bin`. Pass `--bin-dir /your/bin` to choose another directory.
+
+### Update or uninstall
+
+Rerun the latest-release install command to update Ferlie. If you installed with `--bin-dir`, pass the same directory again. The installer verifies the download before replacing the existing binary. Run `ferlie --version` to check the installed version.
+
+To uninstall, run `sh install.sh --uninstall` with the same `--bin-dir` if you supplied one. Updating and uninstalling preserve config and recovery files.
+
+### Build from source
+
+Use Rust 1.88 or newer to build and install from GitHub.
+
+```sh
+cargo install --locked --git https://github.com/t7spotter/ferlie.git
+ferlie --version
+```
 
 ## Everyday editing
 

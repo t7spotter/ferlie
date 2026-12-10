@@ -16,7 +16,8 @@ The default is \$XDG_BIN_HOME when set, otherwise \$HOME/.local/bin.
 USAGE
 }
 
-fail() { printf '%s: %s\n' "$command_name" "$*" >&2; exit 1; }
+log() { printf '%s: %s\n' "$command_name" "$*" >&2; }
+fail() { log "$*"; exit 1; }
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -110,10 +111,21 @@ trap 'exit 1' HUP INT TERM
 
 asset=$platform-$arch
 base=https://github.com/$repository/releases/$release
-fetch() { curl --proto '=https' --proto-redir '=https' -fLsS --retry 2 -o "$2" "$base/$1"; }
+fetch() {
+    log "Downloading $1..."
+    curl --proto '=https' --proto-redir '=https' -fLS --retry 2 "$3" -o "$2" "$base/$1" ||
+        fail "Could not download $1 from $base."
+}
 
-fetch "$asset.sha256" "$stage/checksum" || fail "Could not download $asset.sha256 from $base."
-fetch "$asset" "$stage/binary" || fail "Could not download $asset from $base."
+progress=--silent
+if [ -t 2 ]; then
+    progress=--progress-bar
+fi
+
+log "Using $repository release $version for $asset."
+fetch "$asset.sha256" "$stage/checksum" --silent
+fetch "$asset" "$stage/binary" "$progress"
+log "Verifying SHA-256 checksum..."
 expected=$(awk -v asset="$asset" '{
     if (NR == 1 && NF == 2 && length($1) == 64 && $1 ~ /^[0-9a-fA-F]+$/ && ($2 == asset || $2 == "*" asset)) {
         print tolower($1)
@@ -123,9 +135,16 @@ actual=$(digest "$stage/binary") || fail "Could not hash the release binary."
 actual=${actual%% *}
 [ "$expected" = "$actual" ] || fail "Checksum mismatch. The existing installation is intact."
 [ ! -d "$destination" ] && [ ! -L "$destination" ] || fail "Install destination changed."
+if [ -f "$destination" ]; then
+    log "Updating $destination..."
+    result=Updated
+else
+    log "Installing to $destination..."
+    result=Installed
+fi
 chmod 755 "$stage/binary" || fail "Could not set executable permissions."
 mv -f -- "$stage/binary" "$destination" || fail "Could not install $destination."
-printf 'Installed %s\n' "$destination"
+printf '%s %s\n' "$result" "$destination"
 
 case ":${PATH:-}:" in
     *:"$bin_dir":*) ;;

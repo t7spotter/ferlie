@@ -55,12 +55,23 @@ cp "$FIXTURES/${2##*/}" "$1"
         return result.stdout + result.stderr
 
     def test_install_upgrade_and_uninstall(self):
-        self.assertIn("export PATH=", self.run_installer("--repo", "demo/ferlie"))
+        output = self.run_installer("--repo", "demo/ferlie")
+        for message in (
+            f"Downloading {self.asset}.sha256...",
+            f"Downloading {self.asset}...",
+            "Verifying SHA-256 checksum...",
+            "Installing to ",
+            "Installed ",
+            "export PATH=",
+        ):
+            self.assertIn(message, output)
         installation = self.bin_dir / self.name
         self.assertEqual(installation.read_bytes(), BINARY.read_bytes())
         self.assertIn(self.name + " ", subprocess.check_output([installation, "--version"], text=True))
         self.deposit(b"#!/bin/sh\nprintf 'ferlie newer\\n'\n")
-        self.run_installer("--repo", "demo/ferlie", "--version", "v0.2.0")
+        output = self.run_installer("--repo", "demo/ferlie", "--version", "v0.2.0")
+        self.assertIn("Updating ", output)
+        self.assertIn("Updated ", output)
         self.assertEqual(subprocess.check_output([installation], text=True), "ferlie newer\n")
         self.run_installer("--uninstall")
         self.assertFalse(installation.exists())
