@@ -9,17 +9,10 @@ mod search;
 mod syntax;
 mod terminal;
 mod ui;
+mod update;
 
 use config::COMMAND;
-use std::{
-    env,
-    ffi::{OsStr, OsString},
-    fs,
-    io::{self, IsTerminal},
-    os::unix::{fs::MetadataExt, process::CommandExt},
-    path::PathBuf,
-    process::{Command, ExitCode},
-};
+use std::{env, ffi::OsString, io::IsTerminal, path::PathBuf, process::ExitCode};
 
 #[derive(Debug, PartialEq, Eq)]
 enum Launch {
@@ -78,68 +71,9 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Launch, String> {
     Ok(Launch::Edit { paths, position })
 }
 
-fn installed_executable() -> io::Result<(PathBuf, fs::Metadata)> {
-    let path = env::current_exe()?;
-    let expected = || {
-        io::Error::other(format!(
-            "Expected a regular {COMMAND} executable at {}.",
-            path.display()
-        ))
-    };
-    if path.file_name() != Some(OsStr::new(COMMAND)) {
-        return Err(expected());
-    }
-    let target = fs::symlink_metadata(&path)?;
-    if !target.is_file() {
-        return Err(expected());
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let running = fs::metadata("/proc/self/exe")?;
-        if (target.dev(), target.ino()) != (running.dev(), running.ino()) {
-            return Err(io::Error::other(
-                "The executable changed on disk. Run the installed command again.",
-            ));
-        }
-    }
-    Ok((path, target))
-}
-
-fn update() -> io::Result<()> {
-    let (path, target) = installed_executable()?;
-    let directory = path
-        .parent()
-        .ok_or_else(|| io::Error::other("Cannot determine the installation directory."))?;
-    let identity = format!("{}:{}", target.dev(), target.ino());
-    Err(Command::new("/bin/sh")
-        .args([
-            "-c",
-            include_str!("../install.sh"),
-            COMMAND,
-            "--repo",
-            "t7spotter/ferlie",
-            "--bin-dir",
-        ])
-        .arg(directory)
-        .arg("--expected-installation")
-        .arg(identity)
-        .exec())
-}
-
-fn uninstall() -> io::Result<()> {
-    let (path, _) = installed_executable()?;
-    fs::remove_file(&path).map_err(|error| {
-        io::Error::new(
-            error.kind(),
-            format!("Could not remove {} · {error}", path.display()),
-        )
-    })?;
-    println!("Removed {}", path.display());
-    Ok(())
-}
-
 fn main() -> ExitCode {
-    let result = match parse(env::args_os().skip(1)) {
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    let result = match parse(args.iter().cloned()) {
         Ok(Launch::Help) => {
             println!("{COMMAND} — terminal text editor\n\nUsage: {COMMAND} [+LINE[:COLUMN]] [--] [FILE …]\n       {COMMAND} --help | --version | --update | --uninstall\n\nLine and column start at 1. F1 opens help inside the editor.\n--update installs the latest GitHub release in place.\n--uninstall removes this executable and keeps configuration and recovery drafts.");
             return ExitCode::SUCCESS;
@@ -148,13 +82,22 @@ fn main() -> ExitCode {
             println!("{COMMAND} {}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;
         }
-        Ok(Launch::Update) => update().map_err(Into::into),
-        Ok(Launch::Uninstall) => uninstall().map_err(Into::into),
+        Ok(Launch::Update) => update::install_latest().map_err(Into::into),
+        Ok(Launch::Uninstall) => update::uninstall().map_err(Into::into),
         Ok(Launch::Edit { paths, position }) => {
             if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
                 Err("An interactive terminal is required. Use ssh -t for a remote command.".into())
             } else {
-                app::App::new(paths, position).and_then(terminal::run)
+                let notice = update::check_on_startup(&args);
+                app::App::new(paths, position).and_then(|mut app| {
+                    if let Some(notice) = notice {
+                        app.status = Some(match app.status {
+                            Some(status) => format!("{notice} · {status}"),
+                            None => notice.to_owned(),
+                        });
+                    }
+                    terminal::run(app)
+                })
             }
         }
         Err(error) => Err(error.into()),

@@ -3,13 +3,16 @@
 import codecs
 import errno
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
+import platform
 import pty
 import re
 import select
 import signal
+import shutil
 import struct
 import subprocess
 import sys
@@ -46,11 +49,42 @@ def plain(data):
     return CSI.sub(b"", OSC.sub(b"", data)).decode(errors="replace")
 
 
+def release_responder(directory):
+    tools = directory / "release-tools"
+    tools.mkdir(exist_ok=True)
+    curl = tools / "curl"
+    if not curl.exists():
+        curl.write_text("""#!/bin/sh
+set -eu
+destination=
+while [ "$#" -gt 1 ]; do
+    case "$1" in
+        --output|-o) destination=$2; shift ;;
+    esac
+    shift
+done
+release=https://github.com/t7spotter/ferlie/releases
+case "$1" in
+    "$release/latest")
+        [ "$FERLIE_TEST_TAG" != offline ] || exit 28
+        printf '%s/tag/%s' "$release" "$FERLIE_TEST_TAG"
+        ;;
+    "$release/download/$FERLIE_TEST_TAG/"*)
+        cp "$FERLIE_TEST_ASSETS/${1##*/}" "$destination"
+        ;;
+    *) exit 27 ;;
+esac
+""")
+        curl.chmod(0o755)
+    return tools
+
+
 class Session:
     def __init__(self, argv, directory, cols=80, rows=18, extra_env=None):
         self.events = []
         self.rows, self.cols = rows, cols
         self.start = time.monotonic()
+        release_tools = release_responder(directory)
         rd, wr = os.pipe()
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
@@ -60,10 +94,12 @@ class Session:
                 os.close(rd)
                 os.chdir(directory)
                 env = os.environ.copy()
-                for key in ("DISPLAY", "WAYLAND_DISPLAY", "SSH_TTY", "COLORTERM", "NO_COLOR"):
+                for key in ("DISPLAY", "WAYLAND_DISPLAY", "SSH_TTY", "COLORTERM", "NO_COLOR", "FERLIE_RESTARTED_VERSION"):
                     env.pop(key, None)
                 env.update(TERM="xterm-256color", XDG_CONFIG_HOME=str(directory / "config"),
                            XDG_STATE_HOME=str(directory / "state"), SSH_CONNECTION="pty-fixture",
+                           PATH=f"{release_tools}:{env['PATH']}", FERLIE_TEST_TAG="v0.0.0",
+                           FERLIE_TEST_ASSETS=str(directory / "release-assets"),
                            LC_ALL="C.UTF-8")
                 if extra_env:
                     for key, value in extra_env.items():
@@ -171,6 +207,57 @@ class EditorPTY(unittest.TestCase):
         self.assertEqual(code, expected, plain(output))
         self.assertIn(b"\x1b[?1049l", output)
         self.assertEqual(termios.tcgetattr(session.fd), session.original)
+
+    def test_startup_update_declined(self):
+        path = self.work / "example.txt"
+        path.write_text("example\n")
+        session = Session([BINARY, path], self.work, extra_env={"FERLIE_TEST_TAG": "v9.0.0"})
+        self.addCleanup(session.close)
+        prompt = session.read(stop=lambda data: b"[y/N]" in data)
+        self.assertIn(b"Ferlie v9.0.0 is available", prompt)
+        os.write(session.fd, b"N\n")
+        self.assertIn("Update anytime with ferlie --update", plain(session.ready()))
+        self.finish(session)
+
+    def test_startup_update_restarts_with_the_original_arguments(self):
+        installed = self.work / "ferlie"
+        shutil.copy2(BINARY, installed)
+        path = self.work / "example file.txt"
+        assets = self.work / "release-assets"
+        assets.mkdir()
+        system = {"Linux": "linux", "Darwin": "macos"}[platform.system()]
+        arch = {"x86_64": "x86_64", "arm64": "arm64", "aarch64": "arm64"}[platform.machine()]
+        asset = f"{system}-{arch}"
+        updated = b"#!/bin/sh\nprintf 'Reopened %s at %s\\n' \"$2\" \"$1\"\n"
+        (assets / asset).write_bytes(updated)
+        (assets / f"{asset}.sha256").write_text(f"{hashlib.sha256(updated).hexdigest()}  {asset}\n")
+        session = Session([installed, "+2:1", path], self.work, extra_env={"FERLIE_TEST_TAG": "v9.0.0"})
+        self.addCleanup(session.close)
+        self.assertIn(b"[y/N]", session.read(stop=lambda data: b"[y/N]" in data))
+        os.write(session.fd, b"Y\n")
+        code, output = session.wait()
+        self.assertEqual(code, 0, plain(output))
+        self.assertIn(f"Reopened {path} at +2:1", plain(output))
+        self.assertEqual(installed.read_bytes(), updated)
+        self.assertEqual(termios.tcgetattr(session.fd), session.original)
+
+    def test_offline_startup_opens_the_editor(self):
+        session = Session([BINARY], self.work, extra_env={"FERLIE_TEST_TAG": "offline"})
+        self.addCleanup(session.close)
+        output = session.ready()
+        self.assertIn("Update check unavailable", plain(output))
+        self.finish(session)
+
+    def test_failed_startup_update_opens_the_existing_editor(self):
+        installed = self.work / "ferlie"
+        shutil.copy2(BINARY, installed)
+        session = Session([installed], self.work, extra_env={"FERLIE_TEST_TAG": "v9.0.0"})
+        self.addCleanup(session.close)
+        self.assertIn(b"[y/N]", session.read(stop=lambda data: b"[y/N]" in data))
+        os.write(session.fd, b"y\n")
+        self.assertIn("Update failed · retry with ferlie --update", plain(session.ready()))
+        self.assertEqual(installed.read_bytes(), BINARY.read_bytes())
+        self.finish(session)
 
     def test_drag_copy_cut_internal_paste_and_undo(self):
         session, path = self.start(data=b"alpha beta\ngamma delta\n")
