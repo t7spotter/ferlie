@@ -770,12 +770,10 @@ fn draw_footer(buffer: &mut Buffer, app: &mut App, palette: &Palette) {
     let width = app.geo.width;
     let y = app.geo.height - 1;
     fill(buffer, rect(0, y, width, 1), palette.bar);
+    let tab = &mut app.tabs[app.active];
+    let column = tab.view.column(&tab.doc);
     let tab = app.tab();
-    let position = format!(
-        "Ln {}  Col {}",
-        tab.doc.line(tab.doc.cursor()) + 1,
-        tab.doc.column()
-    );
+    let position = format!("Ln {}  Col {}", tab.doc.line(tab.doc.cursor()) + 1, column);
     let mut right = if tab.doc.crlf {
         format!("CRLF  {position}")
     } else {

@@ -1,5 +1,5 @@
 use crate::{config::Config, document::Document};
-use std::{collections::HashMap, ops::Range};
+use std::{cell::OnceCell, collections::HashMap, ops::Range};
 use unicode_linebreak::linebreaks;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -8,6 +8,9 @@ mod minimap;
 pub use minimap::{Minimap, MINIMAP_COLUMNS};
 
 const MAX_WRAP_BYTES: usize = 1024 * 1024;
+/// Unwrapped lines at least this long get a position index unless they are plain ASCII.
+const INDEX_BYTES: usize = 16 * 1024;
+const GRAPHEMES_PER_CHECKPOINT: usize = 1024;
 pub const MASCOT_HEADER_ROWS: usize = 3;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -146,6 +149,17 @@ fn glyph_width(value: &str, x: usize, tab: usize, limit: usize) -> usize {
 struct Segment {
     bytes: Range<usize>,
     chars: Range<usize>,
+    /// Graphemes in the line before this row, when the line was wrapped.
+    graphemes: usize,
+}
+
+/// A grapheme boundary with its position, so long lines can be read from the middle.
+#[derive(Clone, Copy)]
+struct Checkpoint {
+    byte: usize,
+    char: usize,
+    x: usize,
+    graphemes: usize,
 }
 
 pub struct Line {
@@ -155,6 +169,9 @@ pub struct Line {
     tab: usize,
     limit: usize,
     simple: bool,
+    index: OnceCell<Vec<Checkpoint>>,
+    /// Graphemes counted while wrapping, or zero when the line was not wrapped.
+    graphemes: usize,
 }
 
 impl Line {
@@ -162,11 +179,13 @@ impl Line {
         let wrap = wrap.filter(|_| text.len() <= MAX_WRAP_BYTES);
         let simple = text.bytes().all(|byte| matches!(byte, b' '..=b'~'));
         let mut segments = Vec::new();
+        let mut graphemes = 0;
         if let Some(width) = wrap.filter(|&width| chars >= width.div_ceil(tab.max(2))) {
             let opportunities: Vec<_> = linebreaks(&text).map(|(byte, _)| byte).collect();
             let (mut byte, mut offset) = (0, start);
             while byte < text.len() {
                 let (mut end_byte, mut end_char, mut x) = (byte, offset, 0);
+                let mut counted = 0;
                 let mut last_break = None;
                 let mut breaks = opportunities[opportunities.partition_point(|&b| b <= byte)..]
                     .iter()
@@ -174,31 +193,36 @@ impl Line {
                 for grapheme in text[byte..].graphemes(true) {
                     let cells = glyph_width(grapheme, x, tab, width);
                     if x + cells > width {
-                        if let Some((boundary, character)) = last_break {
+                        if let Some((boundary, character, count)) = last_break {
                             end_byte = boundary;
                             end_char = character;
+                            counted = count;
                         }
                         break;
                     }
                     x += cells;
                     end_byte += grapheme.len();
                     end_char += grapheme.chars().count();
+                    counted += 1;
                     while breaks.peek().is_some_and(|&&b| b <= end_byte) {
                         if breaks.next() == Some(&end_byte) {
-                            last_break = Some((end_byte, end_char));
+                            last_break = Some((end_byte, end_char, counted));
                         }
                     }
                 }
                 segments.push(Segment {
                     bytes: byte..end_byte,
                     chars: offset..end_char,
+                    graphemes,
                 });
+                graphemes += counted;
                 byte = end_byte;
                 offset = end_char;
                 if byte == text.len() && x == width {
                     segments.push(Segment {
                         bytes: byte..byte,
                         chars: offset..offset,
+                        graphemes,
                     });
                 }
             }
@@ -207,6 +231,7 @@ impl Line {
             segments.push(Segment {
                 bytes: 0..text.len(),
                 chars: start..start + chars,
+                graphemes: 0,
             });
         }
         Self {
@@ -216,7 +241,77 @@ impl Line {
             tab,
             limit: wrap.unwrap_or(usize::MAX),
             simple,
+            index: OnceCell::new(),
+            graphemes,
         }
+    }
+
+    /// Builds the index in one pass the first time a long, unwrapped line needs it.
+    fn index(&self) -> Option<&[Checkpoint]> {
+        if self.simple || !self.unwrapped() || self.text.len() < INDEX_BYTES {
+            return None;
+        }
+        Some(self.index.get_or_init(|| {
+            let mut index = Vec::new();
+            let (mut char, mut x) = (self.start, 0);
+            for (graphemes, (byte, value)) in self.text.grapheme_indices(true).enumerate() {
+                if graphemes % GRAPHEMES_PER_CHECKPOINT == 0 {
+                    index.push(Checkpoint {
+                        byte,
+                        char,
+                        x,
+                        graphemes,
+                    });
+                }
+                x += glyph_width(value, x, self.tab, self.limit);
+                char += value.chars().count();
+            }
+            index
+        }))
+    }
+
+    /// The latest checkpoint accepted by `before`, or the start of the row.
+    fn checkpoint(&self, part: usize, before: impl Fn(&Checkpoint) -> bool) -> Checkpoint {
+        let segment = &self.segments[part];
+        self.index()
+            .and_then(|index| {
+                index
+                    .partition_point(|checkpoint| before(checkpoint))
+                    .checked_sub(1)
+                    .map(|found| index[found])
+            })
+            .unwrap_or(Checkpoint {
+                byte: segment.bytes.start,
+                char: segment.chars.start,
+                x: 0,
+                graphemes: 0,
+            })
+    }
+
+    /// Counts the graphemes before `cursor` when the line is wrapped or indexed.
+    pub fn graphemes_before(&self, cursor: usize) -> Option<usize> {
+        let checkpoint = if self.segments.len() > 1 {
+            let segment = &self.segments[self.part_at(cursor)];
+            Checkpoint {
+                byte: segment.bytes.start,
+                char: segment.chars.start,
+                x: 0,
+                graphemes: segment.graphemes,
+            }
+        } else {
+            self.index()?;
+            self.checkpoint(0, |checkpoint| checkpoint.char <= cursor)
+        };
+        let mut at = checkpoint.char;
+        let rest = self.text[checkpoint.byte..]
+            .graphemes(true)
+            .take_while(|value| {
+                let before = at < cursor;
+                at += value.chars().count();
+                before
+            })
+            .count();
+        Some(checkpoint.graphemes + rest)
     }
 
     pub fn glyphs(&self, part: usize) -> impl Iterator<Item = Glyph<'_>> {
@@ -224,14 +319,25 @@ impl Line {
     }
 
     pub fn glyphs_from(&self, part: usize, left: usize) -> impl Iterator<Item = Glyph<'_>> {
-        let segment = &self.segments[part];
-        let skip = if self.simple {
-            left.min(segment.bytes.len())
+        let start = if self.simple {
+            let segment = &self.segments[part];
+            let skip = left.min(segment.bytes.len());
+            Checkpoint {
+                byte: segment.bytes.start + skip,
+                char: segment.chars.start + skip,
+                x: skip,
+                graphemes: 0,
+            }
         } else {
-            0
+            self.checkpoint(part, |checkpoint| checkpoint.x <= left)
         };
-        let (mut at, mut x) = (segment.chars.start + skip, skip);
-        self.text[segment.bytes.start + skip..segment.bytes.end]
+        self.glyphs_at(part, start)
+    }
+
+    fn glyphs_at(&self, part: usize, start: Checkpoint) -> impl Iterator<Item = Glyph<'_>> {
+        let segment = &self.segments[part];
+        let (mut at, mut x) = (start.char, start.x);
+        self.text[start.byte..segment.bytes.end]
             .grapheme_indices(true)
             .map(move |(byte, value)| {
                 let width = glyph_width(value, x, self.tab, self.limit);
@@ -240,7 +346,7 @@ impl Line {
                 let glyph = Glyph {
                     text: if text.width() > width { "�" } else { text },
                     chars: at..end,
-                    byte: segment.bytes.start + skip + byte,
+                    byte: start.byte + byte,
                     bytes: value.len(),
                     x,
                     width,
@@ -279,11 +385,12 @@ impl Line {
         if self.simple {
             return (part, cursor - self.start(part));
         }
+        let start = self.checkpoint(part, |checkpoint| checkpoint.char <= cursor);
         let x = self
-            .glyphs(part)
+            .glyphs_at(part, start)
             .take_while(|glyph| glyph.chars.end <= cursor)
             .last()
-            .map_or(0, |glyph| glyph.x + glyph.width);
+            .map_or(start.x, |glyph| glyph.x + glyph.width);
         (part, x)
     }
 
@@ -292,7 +399,8 @@ impl Line {
             let at = self.start(part) + x.min(self.segments[part].chars.len());
             return (at, at);
         }
-        for glyph in self.glyphs(part) {
+        let start = self.checkpoint(part, |checkpoint| checkpoint.x <= x);
+        for glyph in self.glyphs_at(part, start) {
             if x < glyph.x + glyph.width {
                 let point = if x - glyph.x >= glyph.width.div_ceil(2) {
                     glyph.chars.end
@@ -335,8 +443,12 @@ impl View {
             )
         };
         if geo.can_show_scrollbar() {
+            let narrow = Geometry {
+                scrollbar: true,
+                ..geo
+            };
             geo.scrollbar = doc.text().len_lines() > geo.rows
-                || conf.word_wrap && self.wrap_overflows(doc, key(geo), geo.rows);
+                || conf.word_wrap && self.wrap_overflows(doc, key(geo), key(narrow), geo.rows);
         }
         self.set_layout(key(geo));
         self.top.line = self.top.line.min(doc.text().len_lines() - 1);
@@ -353,16 +465,53 @@ impl View {
         }
     }
 
-    fn wrap_overflows(&mut self, doc: &Document, key: LayoutKey, height: usize) -> bool {
+    /// Whether wrapped text overflows at full width. The narrow layout, which a
+    /// scrollbar needs anyway, often proves it without laying out the text twice.
+    fn wrap_overflows(
+        &mut self,
+        doc: &Document,
+        key: LayoutKey,
+        narrow: LayoutKey,
+        height: usize,
+    ) -> bool {
         if let Some((cached_key, cached_height, overflows)) = self.scrollbar_fit {
             if (cached_key, cached_height) == (key, height) {
                 return overflows;
             }
         }
-        self.set_layout(key);
-        let overflows = self.last_top(doc, height) != Row::default();
+        let overflows = self.narrow_proves_overflow(doc, narrow, key, height) || {
+            self.set_layout(key);
+            self.last_top(doc, height) != Row::default()
+        };
         self.scrollbar_fit = Some((key, height, overflows));
         overflows
+    }
+
+    /// Each row holds at most `width` graphemes, so a wrapped line needs at least
+    /// graphemes ÷ width rows at full width.
+    fn narrow_proves_overflow(
+        &mut self,
+        doc: &Document,
+        narrow: LayoutKey,
+        key: LayoutKey,
+        height: usize,
+    ) -> bool {
+        let Some(width) = key.2 else {
+            return false;
+        };
+        self.set_layout(narrow);
+        let mut rows = 0;
+        for line in 0..doc.text().len_lines() {
+            rows += if self.parts(doc, line) > 1 {
+                self.line(doc, line).graphemes.div_ceil(width).max(1)
+            } else {
+                1
+            };
+            if rows > height {
+                return true;
+            }
+        }
+        false
     }
 
     fn last_top(&mut self, doc: &Document, height: usize) -> Row {
@@ -524,6 +673,14 @@ impl View {
         }
     }
 
+    /// The one-based grapheme column of the caret.
+    pub fn column(&mut self, doc: &Document) -> usize {
+        let cursor = doc.cursor();
+        let line = self.line(doc, doc.line(cursor));
+        line.graphemes_before(cursor)
+            .map_or_else(|| doc.column(), |count| count + 1)
+    }
+
     pub fn caret(&mut self, doc: &Document) -> (Row, usize) {
         let cursor = doc.cursor();
         let number = doc.line(cursor);
@@ -663,6 +820,35 @@ mod tests {
     }
 
     #[test]
+    fn wrapped_scrollbar_decision_matches_a_full_width_layout() {
+        let config = Config::default();
+        let samples = ["word ", "界", "\tab ", "x", "longerword ", "e\u{301} "];
+        for sample in samples {
+            for repeat in (1..400).step_by(7) {
+                let text = format!("{}\nnext", sample.repeat(repeat));
+                let doc = Document::new(Rope::from_str(&text), false, false);
+                for (width, height) in [(12, 6), (20, 8), (33, 5), (47, 12)] {
+                    let dimensions = Geometry::new(width, height, 2, false, false, false);
+                    let mut reference = View::default();
+                    let key = (
+                        doc.revision(),
+                        config.tab_size,
+                        Some(dimensions.text_width()),
+                    );
+                    reference.set_layout(key);
+                    let expected = dimensions.can_show_scrollbar()
+                        && reference.last_top(&doc, dimensions.rows) != Row::default();
+                    let geo = View::default().prepare(&doc, dimensions, &config);
+                    assert_eq!(
+                        geo.scrollbar, expected,
+                        "{sample:?}×{repeat} at {width}×{height}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn files_that_fit_keep_the_full_text_width() {
         let doc = Document::new(Rope::from_str("short\n"), false, false);
         let config = Config::default();
@@ -722,6 +908,59 @@ mod tests {
             (Row { line: 0, part: 1 }, 7, 7)
         );
         assert_eq!(view.hit(&doc, geometry, 0, 3).1, 14);
+    }
+
+    #[test]
+    fn indexed_long_lines_match_a_scan_from_the_start() {
+        let text = "ée\u{301}\t👩‍💻🇩🇪界a b,فارسی\u{200d}x".repeat(1_200);
+        let chars = text.chars().count();
+        let line = Line::new(text.clone(), 7, chars, 4, None);
+        assert!(line.index().is_some_and(|index| index.len() > 10));
+        let glyphs: Vec<_> = line
+            .glyphs(0)
+            .map(|glyph| (glyph.chars.clone(), glyph.x, glyph.width))
+            .collect();
+        for (number, (range, x, width)) in glyphs.iter().enumerate().step_by(41) {
+            assert_eq!(line.caret(range.start), (0, *x), "caret at {}", range.start);
+            assert_eq!(line.graphemes_before(range.start), Some(number));
+            let first = line
+                .glyphs_from(0, *x)
+                .find(|glyph| glyph.x + glyph.width > *x)
+                .unwrap();
+            assert_eq!(first.chars, *range);
+            let middle = x + width / 2;
+            let expected = &glyphs[glyphs.partition_point(|(_, x, width)| x + width <= middle)];
+            assert_eq!(line.hit(0, middle).1, expected.0.start);
+        }
+        let end = 7 + chars;
+        assert_eq!(
+            line.caret(end).1,
+            glyphs.last().map(|(_, x, w)| x + w).unwrap()
+        );
+        assert_eq!(line.hit(0, usize::MAX - 1), (end, end));
+
+        let doc = Document::new(Rope::from_str(&text), false, false);
+        let mut view = View::default();
+        let config = Config {
+            word_wrap: false,
+            ..Config::default()
+        };
+        view.prepare(&doc, Geometry::new(80, 20, 1, false, false, false), &config);
+        let mut doc = doc;
+        doc.goto(1, 9_001);
+        assert_eq!(view.column(&doc), doc.column());
+
+        let wrapped = Config::default();
+        view.prepare(
+            &doc,
+            Geometry::new(80, 20, 1, false, false, false),
+            &wrapped,
+        );
+        assert!(view.line(&doc, 0).parts() > 100);
+        for column in [1, 2, 77, 78, 79, 500, 9_001, 20_000] {
+            doc.goto(1, column);
+            assert_eq!(view.column(&doc), doc.column(), "column {column}");
+        }
     }
 
     #[test]
