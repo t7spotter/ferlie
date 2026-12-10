@@ -43,6 +43,8 @@ pub struct Location {
     target: PathBuf,
     original: Option<Stamp>,
     pub read_only: bool,
+    /// Saving replaces the file through a temporary file in its folder.
+    pub folder_writable: bool,
 }
 
 impl Location {
@@ -55,11 +57,13 @@ impl Location {
                 let read_only = meta.mode() & 0o222 == 0
                     || meta.nlink() > 1
                     || open_regular(&target, true).is_err();
+                let folder_writable = writable(parent(&target));
                 Ok(Self {
                     display,
                     target,
                     original: Some(Stamp::from(&meta)),
                     read_only,
+                    folder_writable,
                 })
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -76,6 +80,7 @@ impl Location {
                     .ok_or_else(|| io::Error::other("Enter a filename."))?;
                 let parent = fs::canonicalize(parent(&display))?;
                 Ok(Self {
+                    folder_writable: writable(&parent),
                     target: parent.join(name),
                     display,
                     original: None,
@@ -90,28 +95,49 @@ impl Location {
         self.target == other.target
     }
 
-    fn validate(&self) -> io::Result<Option<Metadata>> {
+    /// Confirms that the target still holds the text this editor last read or wrote.
+    /// A metadata-only change (chmod, touch, attributes) passes after a byte comparison.
+    /// With `compare`, the bytes are compared even when the stamp is unchanged, because
+    /// timestamps are coarse and a same-size write can leave the stamp identical.
+    fn validate(&self, doc: &Document, compare: bool) -> io::Result<Option<Metadata>> {
         let resolved = Self::resolve(&self.display).map_err(|error| {
             io::Error::new(
                 error.kind(),
                 format!("Cannot verify the original file · {error}"),
             )
         })?;
-        if self.target != resolved.target || self.original != resolved.original {
-            return Err(io::Error::other(
-                "File changed on disk. Save As to a new path.",
-            ));
+        let changed = || io::Error::other("File changed on disk. Save As to a new path.");
+        if self.target != resolved.target {
+            return Err(changed());
         }
+        let current = match (self.original, resolved.original) {
+            (Some(original), Some(current)) if original != current => {
+                let same_file = (original.dev, original.inode, original.size)
+                    == (current.dev, current.inode, current.size);
+                if !same_file || !content_matches(&self.target, doc)? {
+                    return Err(changed());
+                }
+                Some(current)
+            }
+            (Some(original), Some(current)) if original == current => {
+                if compare && !content_matches(&self.target, doc)? {
+                    return Err(changed());
+                }
+                Some(current)
+            }
+            (None, None) => None,
+            _ => return Err(changed()),
+        };
         if resolved.read_only {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "File is read-only or has multiple hard links. Save As to a new path.",
             ));
         }
-        if self.original.is_some() {
+        if current.is_some() {
             let meta = fs::symlink_metadata(&self.target)?;
             ensure_regular(&meta)?;
-            if self.original != Some(Stamp::from(&meta)) {
+            if current != Some(Stamp::from(&meta)) {
                 return Err(io::Error::other(
                     "File changed on disk. Save As to a new path.",
                 ));
@@ -119,6 +145,38 @@ impl Location {
             return Ok(Some(meta));
         }
         Ok(None)
+    }
+}
+
+/// Compares the file with the text as last opened or saved, without loading it whole.
+fn content_matches(path: &Path, doc: &Document) -> io::Result<bool> {
+    let mut file = open_regular(path, false)?;
+    let bom: &[u8] = if doc.bom { &[0xEF, 0xBB, 0xBF] } else { &[] };
+    let expected = std::iter::once(bom).chain(doc.saved_text().chunks().map(str::as_bytes));
+    let mut buffer = vec![0; 64 * 1024];
+    let mut pending: &[u8] = &[];
+    let mut expected = expected.peekable();
+    loop {
+        let read = file.read(&mut buffer)?;
+        let mut actual = &buffer[..read];
+        if read == 0 {
+            return Ok(pending.is_empty() && expected.all(<[u8]>::is_empty));
+        }
+        while !actual.is_empty() {
+            if pending.is_empty() {
+                match expected.next() {
+                    Some(chunk) => pending = chunk,
+                    None => return Ok(false),
+                }
+                continue;
+            }
+            let length = pending.len().min(actual.len());
+            if pending[..length] != actual[..length] {
+                return Ok(false);
+            }
+            pending = &pending[length..];
+            actual = &actual[length..];
+        }
     }
 }
 
@@ -135,6 +193,13 @@ fn absolute(path: &Path) -> io::Result<PathBuf> {
 
 fn parent(path: &Path) -> &Path {
     path.parent().unwrap_or_else(|| Path::new("/"))
+}
+
+fn writable(directory: &Path) -> bool {
+    let mut path = directory.as_os_str().as_bytes().to_vec();
+    path.push(0);
+    // SAFETY: the path is NUL-terminated and outlives the call.
+    unsafe { libc::access(path.as_ptr().cast(), libc::W_OK) == 0 }
 }
 
 fn ensure_regular(meta: &Metadata) -> io::Result<()> {
@@ -231,16 +296,35 @@ pub fn save(doc: &mut Document, location: &mut Location) -> io::Result<Save> {
     if location.original.is_some() && !doc.dirty() {
         return Ok(Save::Unchanged);
     }
-    let metadata = location.validate()?;
-    let directory = File::open(parent(&location.target))?;
-    let mut temp = NamedTempFile::new_in(parent(&location.target))?;
+    let metadata = location.validate(doc, true)?;
+    let folder = parent(&location.target);
+    let directory = File::open(folder)?;
+    let temp = if location.original.is_some() {
+        // A replacement stays private until it receives the original permissions.
+        NamedTempFile::new_in(folder)
+    } else {
+        // New files follow the umask, as files created by other programs do.
+        tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o666))
+            .tempfile_in(folder)
+    };
+    let mut temp = temp.map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!(
+                "Cannot write in this folder ({}) · use Save as",
+                error.kind()
+            ),
+        )
+    })?;
     write_document(&mut temp, doc)?;
     if let Some(meta) = metadata {
         let source = open_regular(&location.target, false)?;
         copy_metadata(&source, temp.as_file(), &meta)?;
     }
     temp.as_file().sync_all()?;
-    location.validate()?;
+    // The final check before replacement stays cheap to keep the race window short.
+    location.validate(doc, false)?;
     let file = if location.original.is_some() {
         temp.persist(&location.target)?
     } else {
@@ -376,6 +460,23 @@ mod tests {
     }
 
     #[test]
+    fn new_files_follow_the_umask() {
+        let output = std::process::Command::new("sh")
+            .args(["-c", "umask"])
+            .output()
+            .unwrap();
+        let umask =
+            u32::from_str_radix(String::from_utf8(output.stdout).unwrap().trim(), 8).unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("new.sh");
+        let (mut doc, mut location) = open(&path).unwrap();
+        doc.insert("echo hi\n", Edit::Atomic);
+        save(&mut doc, &mut location).unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o666 & !umask);
+        assert_eq!(fs::read(&path).unwrap(), b"echo hi\n");
+    }
+
+    #[test]
     fn competing_writers_do_not_destroy_either_version() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("file");
@@ -390,6 +491,60 @@ mod tests {
         fs::write(&path, "third").unwrap();
         assert!(save(&mut doc, &mut location).is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), "third");
+    }
+
+    #[test]
+    fn metadata_only_changes_save_but_hidden_content_changes_do_not() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("file");
+        fs::write(&path, b"\xef\xbb\xbfalpha\r\n").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+        let (mut doc, mut location) = open(&path).unwrap();
+        doc.insert("X", Edit::Atomic);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+        File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
+        assert!(matches!(
+            save(&mut doc, &mut location).unwrap(),
+            Save::Written { .. }
+        ));
+        assert_eq!(fs::read(&path).unwrap(), b"\xef\xbb\xbfXalpha\r\n");
+        assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
+
+        // Same size and restored modification time, but different bytes.
+        doc.insert("Y", Edit::Atomic);
+        let modified = fs::metadata(&path).unwrap().modified().unwrap();
+        fs::write(&path, b"\xef\xbb\xbfQalpha\r\n").unwrap();
+        File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        let error = save(&mut doc, &mut location).err().unwrap();
+        assert!(error.to_string().contains("changed on disk"), "{error}");
+        assert_eq!(fs::read(&path).unwrap(), b"\xef\xbb\xbfQalpha\r\n");
+        assert!(doc.dirty());
+    }
+
+    #[test]
+    fn same_size_changes_within_one_timestamp_tick_are_detected() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("file");
+        fs::write(&path, "original\n").unwrap();
+        let (mut doc, mut location) = open(&path).unwrap();
+        doc.insert("edit ", Edit::Atomic);
+        fs::write(&path, "external\n").unwrap();
+        // Coarse timestamps can make the stamp match after such a write.
+        location.original = Some(Stamp::from(&fs::symlink_metadata(&path).unwrap()));
+        let error = save(&mut doc, &mut location).err().unwrap();
+        assert!(error.to_string().contains("changed on disk"), "{error}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "external\n");
     }
 
     #[test]

@@ -483,6 +483,15 @@ impl App {
 
     fn open(&mut self, path: &Path) -> io::Result<()> {
         let (doc, location) = disk::open(path)?;
+        if !location.read_only && !location.folder_writable {
+            self.status = Some(format!(
+                "{} · folder is not writable · use File → Save as to keep changes",
+                location
+                    .display
+                    .file_name()
+                    .map_or_else(|| "File".into(), |name| name.to_string_lossy())
+            ));
+        }
         if let Some(index) = self.tabs.iter().position(|tab| {
             tab.location
                 .as_ref()

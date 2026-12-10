@@ -52,6 +52,8 @@ pub struct Document {
     changes: VecDeque<(u64, u64, usize)>,
     undo_cost: usize,
     saved: u64,
+    /// The text as last opened or saved. It shares unchanged rope nodes with history.
+    saved_text: Rope,
     sequence: u64,
     group: Option<(Edit, Instant)>,
     pub crlf: bool,
@@ -61,6 +63,7 @@ pub struct Document {
 impl Document {
     pub fn new(text: Rope, crlf: bool, bom: bool) -> Self {
         Self {
+            saved_text: text.clone(),
             state: State {
                 text,
                 selection: Selection::default(),
@@ -118,8 +121,13 @@ impl Document {
         self.changes.push_back((from, self.revision(), line));
     }
 
+    pub fn saved_text(&self) -> &Rope {
+        &self.saved_text
+    }
+
     pub fn mark_saved(&mut self) {
         self.saved = self.revision();
+        self.saved_text = self.text().clone();
         self.group = None;
     }
 
