@@ -30,3 +30,18 @@ jobs:
           binary=$(cargo +stable metadata --no-deps --format-version 1 | jq -r '.packages[0].name')
           python3 tests/pty_editor.py "target/debug/$binary"
           python3 tests/installer.py "target/debug/$binary"
+
+  minimum-rust:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Check with the rust-version declared in Cargo.toml
+        shell: bash
+        run: |
+          version=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)
+          test -n "$version"
+          rustup toolchain install "$version" --profile minimal
+          cargo "+$version" check --locked --all-targets
+          cargo "+$version" test --locked

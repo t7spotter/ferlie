@@ -30,7 +30,7 @@ ssh -t user@server ferlie /path/to/file
 | F6 | Open Appearance. Arrow keys move and change values. Tab reaches Apply, Save as default, and Cancel. |
 | F10 | Open menus. Left and Right switch menus. Enter runs an action. |
 
-Many terminals reserve keys for the host application. The editor receives only the sequences the terminal sends. In legacy terminals **Ctrl+H** and Backspace can be identical. **F4** and **Edit → Find and replace** are always available through input the terminal supports. **File → Save as** works even without a distinct Ctrl+Shift+S sequence. On some desktops **F10** opens a terminal menu. Use the clickable menu in that case.
+Many terminals reserve keys for the host application. The editor receives only the sequences the terminal sends. In legacy terminals **Ctrl+H** and Backspace can be identical. When the terminal's erase character is ^H, as `stty -a` shows, Ferlie treats Ctrl+H as Backspace. In many terminals Ctrl+Backspace also sends Ctrl+H and opens Find and replace. **F4** and **Edit → Find and replace** are always available through input the terminal supports. **File → Save as** works even without a distinct Ctrl+Shift+S sequence. On some desktops **F10** opens a terminal menu. Use the clickable menu in that case.
 
 Hold your terminal’s native selection modifier, typically **Shift** on Linux, when dragging to bypass mouse capture. The modifier varies with terminal preferences. **F2** disables capture across terminals that send it. Unicode grapheme boundaries come from Unicode segmentation and width tables. Emoji, ambiguous-width characters, and complex scripts can occupy different numbers of cells on different terminals.
 

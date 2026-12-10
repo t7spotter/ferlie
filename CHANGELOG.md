@@ -1,5 +1,18 @@
 # Ferlie changelog
 
+## Unreleased
+
+- Exit and save recovery drafts when the terminal closes or an SSH connection drops. Previously the editor could keep running in the background and ignore termination requests.
+- Check for new releases in the background at most once a day. Startup and shutdown no longer wait for the network, and the Y/N prompt is gone. A footer notice and one line after quitting show `ferlie --update`. Turn the check off with `update_check = false` or `FERLIE_NO_UPDATE_CHECK=1`. A request cut short by a quick exit is retried after an hour. Package-managed copies never check, and `--update` and `--uninstall` refer you to the package manager.
+- Keep the caret in place after **Replace all**.
+- Highlight extensionless scripts from their shebang or first line.
+- Edit long lines that contain non-ASCII text without long pauses. Re-highlight only from the edited line, which also keeps colors correct inside long comments and strings.
+- Save after metadata-only changes such as `chmod` or `touch` when the content is unchanged.
+- Create new documents with the permissions your umask allows. Recovery drafts, state, and a configuration file created by Ferlie stay private.
+- Report and ignore unknown settings instead of discarding the whole configuration file.
+- Warn when a file opens in a folder that is not writable.
+- Treat Ctrl+H as Backspace when the terminal's erase character is ^H. F4 opens Find and replace.
+
 ## 0.5.0
 
 - Drag the wider, two-column scrollbar to navigate long files.
