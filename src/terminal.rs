@@ -1,3 +1,5 @@
+mod paint;
+
 use crate::app::{App, Result};
 use crossterm::{
     cursor::{Hide, Show},
@@ -8,9 +10,10 @@ use crossterm::{
     },
     execute,
     style::{Print, ResetColor},
-    terminal::{self, EnterAlternateScreen, LeaveAlternateScreen},
+    terminal::{self, DisableLineWrap, EnableLineWrap, EnterAlternateScreen, LeaveAlternateScreen},
 };
-use ratatui::{backend::CrosstermBackend, Terminal};
+use paint::Screen;
+use ratatui::Terminal;
 use signal_hook::{
     consts::signal::{SIGHUP, SIGINT, SIGQUIT, SIGTERM},
     flag,
@@ -26,7 +29,7 @@ use std::{
 };
 
 struct Session {
-    display: Terminal<CrosstermBackend<Stdout>>,
+    display: Terminal<Screen<Stdout>>,
     mouse: Option<bool>,
     enhanced: bool,
     _signals: Signals,
@@ -66,7 +69,7 @@ impl Session {
     fn start() -> io::Result<Self> {
         let signals = Signals::new()?;
         // Obtain the initial terminal size before altering the terminal.
-        let display = Terminal::new(CrosstermBackend::new(io::stdout()))?;
+        let display = Terminal::new(Screen::new(io::stdout()))?;
         terminal::enable_raw_mode()?;
         let mut session = Self {
             display,
@@ -77,6 +80,7 @@ impl Session {
         execute!(
             session.display.backend_mut(),
             EnterAlternateScreen,
+            DisableLineWrap,
             EnableBracketedPaste,
             Hide
         )?;
@@ -125,7 +129,11 @@ impl Session {
             }
             if redraw {
                 self.set_mouse(app.config.mouse)?;
-                self.display.draw(|frame| crate::ui::render(frame, app))?;
+                let rows = self.display.backend().rows();
+                self.display.draw(|frame| {
+                    crate::ui::render(frame, app);
+                    rows.borrow_mut().prepare(frame.buffer_mut());
+                })?;
                 redraw = false;
             }
             if !event::poll(Duration::from_millis(120))? {
@@ -172,6 +180,7 @@ impl Drop for Session {
             DisableBracketedPaste,
             ResetColor,
             Show,
+            EnableLineWrap,
             LeaveAlternateScreen
         );
         let _ = terminal::disable_raw_mode();

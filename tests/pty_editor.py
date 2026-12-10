@@ -195,6 +195,26 @@ class EditorPTY(unittest.TestCase):
         session.assert_file(path, "\t🐈 x\r\nlast\r\n".encode(), output)
         self.finish(session)
 
+    def test_persian_source_and_ascii_punctuation_round_trip(self):
+        source = 'value = {"name": "شرکت نمونه فارسی", "city": "تهران، ایران", "id": 12}\r\n'
+        path = self.work / "mixed.py"
+        path.write_bytes(source.encode())
+        session = Session([BINARY, path], self.work)
+        self.addCleanup(session.close)
+        before = session.ready()
+        self.assertIn(b"\x1b[?7l", before)
+        self.assertIn(b"\x1b[2K", before)
+
+        output = session.send(END + b" # update" + control("s"))
+        session.assert_file(path, source.replace("\r\n", " # update\r\n").encode(), output)
+        output = session.send(control("z") + control("s"))
+        session.assert_file(path, source.encode(), output)
+        os.write(session.fd, control("q"))
+        code, output = session.wait()
+        self.assertEqual(code, 0, plain(output))
+        self.assertIn(b"\x1b[?7h", output)
+        self.assertEqual(termios.tcgetattr(session.fd), session.original)
+
     def test_wrap_hit_resize_and_triple_click(self):
         session, path = self.start(data=b"hello world yay\nother\n", cols=15, rows=10)
         output = session.send(click(4, 2) + b"X" + control("s"))
