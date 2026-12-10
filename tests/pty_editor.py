@@ -187,7 +187,19 @@ class Session:
                 if actual == expected:
                     return
             output += self.read(timeout=0.12)
-        raise AssertionError(f"{path.name}: expected {expected!r}, got {actual!r}; screen updates: {plain(output)!r}")
+        raise AssertionError(f"{path.name}: expected {expected!r}, got {actual!r}; screen updates: {plain(output)!r}; "
+                             f"{self.diagnosis()}")
+
+    def diagnosis(self):
+        """Describe the editor process and its recent output for intermittent failures."""
+        if self.exited:
+            state = "exited"
+        else:
+            pid, status = os.waitpid(self.pid, os.WNOHANG)
+            state = f"exited with {os.waitstatus_to_exitcode(status)}" if pid else "running"
+            self.exited = bool(pid)
+        history = plain(b"".join(block for _, block in self.events))
+        return f"editor {state}; last output: {history[-800:]!r}"
 
     def wait(self):
         output = self.read(timeout=4, quiet=4)
