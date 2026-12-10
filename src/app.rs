@@ -3,7 +3,7 @@ use crate::{
     clipboard::Clipboard,
     config::Config,
     disk::{self, Location},
-    document::{binary_control, Document, Edit, Selection, MAX_TEXT_BYTES},
+    document::{has_binary_control, Document, Edit, Selection, MAX_TEXT_BYTES},
     layout::{Geometry, Row, View},
     path_completion::{self, Completion},
     search::Search,
@@ -583,7 +583,7 @@ impl App {
     }
 
     fn paste_document(&mut self, value: &str) -> bool {
-        if value.bytes().any(binary_control) {
+        if has_binary_control(value.as_bytes()) {
             self.status = Some("Paste contains unsupported control bytes.".into());
             return false;
         }

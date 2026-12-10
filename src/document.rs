@@ -9,8 +9,19 @@ use unicode_segmentation::{GraphemeCursor, GraphemeIncomplete, UnicodeSegmentati
 pub const MAX_TEXT_BYTES: usize = 128 * 1024 * 1024;
 const HISTORY_BYTES: usize = 32 * 1024 * 1024;
 
-pub fn binary_control(byte: u8) -> bool {
-    matches!(byte, 0..=8 | 14..=26 | 28..=31 | 127)
+/// Whether the bytes hold control characters that mark binary data: 0–8, 14–26,
+/// 28–31, and 127. The branch-free range comparisons let the compiler check many
+/// bytes at once in large files.
+pub fn has_binary_control(bytes: &[u8]) -> bool {
+    bytes.chunks(4096).any(|chunk| {
+        chunk.iter().fold(0_u8, |found, &byte| {
+            found
+                | u8::from(byte < 9)
+                | u8::from(byte.wrapping_sub(14) < 13)
+                | u8::from(byte.wrapping_sub(28) < 4)
+                | u8::from(byte == 127)
+        }) != 0
+    })
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -547,6 +558,22 @@ mod tests {
             doc.insert("y", Edit::Atomic);
         }
         assert_eq!(doc.changed_line_since(start), None);
+    }
+
+    #[test]
+    fn binary_control_bytes_are_found_anywhere() {
+        for byte in 0..=u8::MAX {
+            let expected = matches!(byte, 0..=8 | 14..=26 | 28..=31 | 127);
+            assert_eq!(has_binary_control(&[b'a', byte]), expected, "{byte}");
+        }
+        let mut bytes = "text\twith\r\nlines\x1b[0m".repeat(2_000).into_bytes();
+        assert!(!has_binary_control(&bytes));
+        for (position, byte) in [(0, 0), (4095, 8), (4096, 127), (bytes.len() - 1, 31)] {
+            let original = bytes[position];
+            bytes[position] = byte;
+            assert!(has_binary_control(&bytes), "{byte} at {position}");
+            bytes[position] = original;
+        }
     }
 
     #[test]

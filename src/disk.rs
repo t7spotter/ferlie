@@ -1,6 +1,6 @@
 use crate::{
     config,
-    document::{binary_control, Document, MAX_TEXT_BYTES},
+    document::{has_binary_control, Document, MAX_TEXT_BYTES},
 };
 use ropey::Rope;
 use std::{
@@ -247,7 +247,7 @@ pub fn open(path: &Path) -> io::Result<(Document, Location)> {
             "Unsupported encoding or binary file. Expected UTF-8.",
         )
     })?;
-    if bytes.iter().copied().any(binary_control) {
+    if has_binary_control(&bytes) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "File contains binary control bytes.",
