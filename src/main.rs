@@ -13,7 +13,13 @@ mod ui;
 mod update;
 
 use config::COMMAND;
-use std::{env, ffi::OsString, io::IsTerminal, path::PathBuf, process::ExitCode};
+use std::{
+    env,
+    ffi::OsString,
+    io::{IsTerminal, Write},
+    path::PathBuf,
+    process::ExitCode,
+};
 
 #[derive(Debug, PartialEq, Eq)]
 enum Launch {
@@ -106,7 +112,8 @@ fn main() -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("{COMMAND}: {error}");
+            // The terminal may already be gone after a hangup. Drafts are saved by now.
+            let _ = writeln!(std::io::stderr(), "{COMMAND}: {error}");
             ExitCode::FAILURE
         }
     }

@@ -9,7 +9,8 @@ license = "MIT"
 [dependencies]
 arboard = { version = "3.6", default-features = false, features = ["wayland-data-control"] }
 base64 = "0.22"
-crossterm = "0.28"
+# The /dev/tty event source returns control when the terminal hangs up.
+crossterm = { version = "0.28", features = ["use-dev-tty"] }
 libc = "0.2"
 ratatui = { version = "0.29", default-features = false, features = ["crossterm"] }
 ropey = { version = "1.6", default-features = false, features = ["simd"] }

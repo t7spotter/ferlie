@@ -5,10 +5,12 @@ from pathlib import Path
 import shlex
 import shutil
 import signal
+import subprocess
 import sys
 import tempfile
+import time
 
-from pty_editor import BINARY, Session, click, control, paste, plain
+from pty_editor import BINARY, Session, click, control, paste, plain, process_running
 
 
 def close(session):
@@ -68,6 +70,34 @@ def tmux(directory):
     print("tmux passed through mouse positioning, bracketed paste, save, and quit.")
 
 
+def tmux_hangup(directory):
+    source = directory / "source.txt"
+    source.write_text("original\n")
+    tmux = shutil.which("tmux")
+    assert tmux, "tmux is required"
+    socket = str(directory / "tmux.sock")
+    env = {**os.environ, "XDG_STATE_HOME": str(directory / "state"),
+           "XDG_CONFIG_HOME": str(directory / "config"), "FERLIE_NO_UPDATE_CHECK": "1",
+           "TERM": "xterm-256color"}
+    env.pop("TMUX", None)
+    command = shlex.join(map(str, [BINARY, source]))
+    subprocess.run([tmux, "-S", socket, "-f", "/dev/null", "new-session", "-d", "-x", "80", "-y", "20",
+                    command], env=env, check=True)
+    pane = subprocess.run([tmux, "-S", socket, "list-panes", "-F", "#{pane_pid}"],
+                          capture_output=True, text=True, check=True).stdout.split()
+    time.sleep(1)
+    subprocess.run([tmux, "-S", socket, "send-keys", "-l", "unsaved "], check=True)
+    time.sleep(0.5)
+    subprocess.run([tmux, "-S", socket, "kill-server"], check=False)
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline and any(process_running(int(pid)) for pid in pane):
+        time.sleep(0.05)
+    assert not any(process_running(int(pid)) for pid in pane), "editor kept running after tmux exited"
+    drafts = list((directory / "state").glob("*/recovery/draft-*.txt"))
+    assert [draft.read_text() for draft in drafts] == ["unsaved original\n"], drafts
+    print("Closing tmux saved a recovery draft and left no editor process.")
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as directory:
-        {"x11": x11, "tmux": tmux}[sys.argv[1]](Path(directory))
+        {"x11": x11, "tmux": tmux, "tmux-hangup": tmux_hangup}[sys.argv[1]](Path(directory))

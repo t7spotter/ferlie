@@ -46,6 +46,18 @@ def click(x, y):
     return mouse(0, x, y) + mouse(0, x, y, release=True)
 
 
+def process_running(pid):
+    """True while the process exists and is not a zombie, on Linux and macOS."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+    return bool(state) and not state.startswith("Z")
+
+
 def plain(data):
     return CSI.sub(b"", OSC.sub(b"", data)).decode(errors="replace")
 
@@ -81,7 +93,7 @@ esac
 
 
 class Session:
-    def __init__(self, argv, directory, cols=80, rows=18, extra_env=None):
+    def __init__(self, argv, directory, cols=80, rows=18, extra_env=None, blocked_signals=()):
         self.events = []
         self.rows, self.cols = rows, cols
         self.start = time.monotonic()
@@ -94,6 +106,8 @@ class Session:
                 os.read(rd, 1)
                 os.close(rd)
                 os.chdir(directory)
+                if blocked_signals:
+                    signal.pthread_sigmask(signal.SIG_BLOCK, blocked_signals)
                 env = os.environ.copy()
                 for key in ("DISPLAY", "WAYLAND_DISPLAY", "SSH_TTY", "COLORTERM", "NO_COLOR", "FERLIE_RESTARTED_VERSION"):
                     env.pop(key, None)
@@ -177,12 +191,28 @@ class Session:
             time.sleep(0.015)
         raise AssertionError(f"editor stayed open: {plain(output)!r}")
 
+    def hangup(self):
+        """Close the terminal side, as a closed window or dropped SSH connection does."""
+        os.close(self.fd)
+        self.fd = None
+
+    def exit_code_after_hangup(self, timeout=4):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            pid, status = os.waitpid(self.pid, os.WNOHANG)
+            if pid:
+                self.exited = True
+                return os.waitstatus_to_exitcode(status)
+            time.sleep(0.02)
+        return None
+
     def close(self):
         if not self.exited:
             os.kill(self.pid, signal.SIGKILL)
             os.waitpid(self.pid, 0)
             self.exited = True
-        os.close(self.fd)
+        if self.fd is not None:
+            os.close(self.fd)
 
 
 class EditorPTY(unittest.TestCase):
@@ -272,6 +302,15 @@ class EditorPTY(unittest.TestCase):
         session.send(control("x"))
         output = session.send(control("s"))
         session.assert_file(path, b"alpha betaalpha\n delta\n", output)
+        self.finish(session)
+
+    def test_input_bursts_are_not_lost(self):
+        session, path = self.start(data=b"end\n")
+        # Nothing follows the burst, so its last key must not wait for more input.
+        burst = b"abcdefghij" * 60 + LEFT * 5 + b"X" + click(0, 3) + b"<" + control("s")
+        os.write(session.fd, burst)
+        expected = b"<" + b"abcdefghij" * 59 + b"abcdeXfghijend\n"
+        session.assert_file(path, expected)
         self.finish(session)
 
     def test_keyboard_unicode_crlf_paste_and_selection_delete(self):
@@ -503,6 +542,29 @@ class EditorPTY(unittest.TestCase):
         self.assertEqual(drafts[0].read_bytes(), b"draft original")
         self.assertEqual(drafts[0].stat().st_mode & 0o777, 0o600)
         self.assertEqual(path.read_bytes(), b"original")
+
+    def assert_hangup_recovers(self, blocked_signals=()):
+        path = self.work / "notes.txt"
+        path.write_bytes(b"original")
+        session = Session([BINARY, path], self.work, blocked_signals=blocked_signals)
+        self.addCleanup(session.close)
+        session.ready()
+        session.send(b"unsaved ")
+        session.hangup()
+        code = session.exit_code_after_hangup()
+        self.assertIsNotNone(code, "editor kept running after its terminal closed")
+        self.assertEqual(code, 1)
+        drafts = list((self.work / "state").glob("*/recovery/draft-*.txt"))
+        self.assertEqual(len(drafts), 1)
+        self.assertEqual(drafts[0].read_bytes(), b"unsaved original")
+        self.assertEqual(drafts[0].stat().st_mode & 0o777, 0o600)
+        self.assertEqual(path.read_bytes(), b"original")
+
+    def test_terminal_hangup_exits_and_recovers_dirty_text(self):
+        self.assert_hangup_recovers()
+
+    def test_terminal_hangup_without_sighup_still_exits(self):
+        self.assert_hangup_recovers(blocked_signals=(signal.SIGHUP,))
 
     def test_osc52_reports_request_and_internal_copy_stays_available(self):
         name = subprocess.check_output([BINARY, "--version"], text=True).split()[0]
