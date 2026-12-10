@@ -4,7 +4,7 @@ A small, mouse-friendly terminal editor for Linux and macOS. Open a file, click 
 
 ![Ferlie editing a service configuration in xterm](docs/editor.png)
 
-[Watch a real editing session](docs/editor.cast) · [Keyboard and terminal guide](docs/compatibility.md) · [Configuration](docs/configuration.md) · [Build checks](https://github.com/t7spotter/ferlie/actions/workflows/ci.yml)
+[Watch a real editing session](docs/editor.cast) · [Keyboard and terminal guide](docs/compatibility.md) · [Configuration](docs/configuration.md) · [Build checks](https://github.com/t7spotter/ferlie/actions/workflows/ci.yml) · [Contribute](#contribute) · [Donate](#donate)
 
 ## Install
 
@@ -102,5 +102,42 @@ python3 tests/installer.py target/debug/ferlie
 Python is used by the development test harness. The application is a standalone native executable.
 
 [Architecture and file safety](docs/architecture.md) · [Verification](docs/verification.md) · [Release guide](docs/releasing.md) · [Changelog](CHANGELOG.md)
+
+## Contribute
+
+👋 Contributors are welcome. Bug reports, feature ideas, documentation fixes, and code changes all help improve Ferlie.
+
+- If something goes wrong, include your Ferlie version, operating system, terminal, and the steps to reproduce it. [Open an issue](https://github.com/t7spotter/ferlie/issues/new)
+- Run the project checks and describe what you tested when you submit a fix or improvement. [Development checks](#development) · [Open a pull request](https://github.com/t7spotter/ferlie/pulls)
+
+## Donate
+
+💛 If Ferlie makes your day a little easier, you can support its development with a donation. Use the copy button on an address block and select the matching network in your wallet.
+
+### 🟡 BNB Smart Chain
+
+Send only **BNB** or **USDT** on **BNB Smart Chain (BEP-20)**.
+
+```text
+0xF437913564BF4Bd692D13Ef82d743ca34A39ddEB
+```
+
+### 🔺 Tron
+
+Send only **TRX** or **USDT** on **Tron (TRC-20)**.
+
+```text
+TK9ikErpWaWCtgBKnLoWw4uNvrn5ZKUTkK
+```
+
+### ₿ Bitcoin
+
+Send only **BTC** on **Bitcoin**.
+
+```text
+bc1q8qw8048uqt5z39xy2u98epwl2yhc5tz9nmkeqy
+```
+
+## License
 
 MIT licensed. The name **Ferlie** comes from the Scots word for a wonder or marvel.
