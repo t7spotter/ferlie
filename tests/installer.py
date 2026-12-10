@@ -85,6 +85,33 @@ cp "$FIXTURES/${2##*/}" "$1"
         self.assertEqual((self.bin_dir / self.name).read_bytes(), BINARY.read_bytes())
         self.assertEqual(len(list(self.bin_dir.iterdir())), 1)
 
+    def test_running_installation_uninstalls_without_a_terminal(self):
+        self.run_installer("--repo", "demo/ferlie")
+        installed = self.bin_dir / self.name
+        other_dir = self.work / "other-bin"
+        other_dir.mkdir()
+        other = other_dir / self.name
+        other.write_bytes(b"another installation")
+        config = self.work / "config" / self.name / "config.toml"
+        draft = self.work / "state" / self.name / "recovery" / "draft.txt"
+        for path, content in ((config, "theme = 'dark'\n"), (draft, "saved draft\n")):
+            path.parent.mkdir(parents=True)
+            path.write_text(content)
+        env = self.env | {
+            "XDG_BIN_HOME": str(other_dir),
+            "XDG_CONFIG_HOME": str(self.work / "config"),
+            "XDG_STATE_HOME": str(self.work / "state"),
+        }
+        result = subprocess.run([installed, "--uninstall"], env=env, stdin=subprocess.DEVNULL,
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(result.stdout.startswith("Removed "), result.stdout)
+        self.assertEqual(Path(result.stdout.removeprefix("Removed ").strip()).resolve(), installed.resolve())
+        self.assertFalse(installed.exists())
+        self.assertEqual(other.read_bytes(), b"another installation")
+        self.assertEqual(config.read_text(), "theme = 'dark'\n")
+        self.assertEqual(draft.read_text(), "saved draft\n")
+
     def test_unsupported_platform_and_symlink_are_safe(self):
         uname = self.work / "tools" / "uname"
         uname.write_text("#!/bin/sh\nprintf 'Plan9\\n'\n")

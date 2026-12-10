@@ -1,4 +1,5 @@
 mod app;
+mod appearance;
 mod clipboard;
 mod config;
 mod disk;
@@ -10,12 +11,22 @@ mod terminal;
 mod ui;
 
 use config::COMMAND;
-use std::{env, ffi::OsString, io::IsTerminal, path::PathBuf, process::ExitCode};
+#[cfg(target_os = "linux")]
+use std::os::unix::fs::MetadataExt;
+use std::{
+    env,
+    ffi::{OsStr, OsString},
+    fs,
+    io::{self, IsTerminal},
+    path::PathBuf,
+    process::ExitCode,
+};
 
 #[derive(Debug, PartialEq, Eq)]
 enum Launch {
     Help,
     Version,
+    Uninstall,
     Edit {
         paths: Vec<PathBuf>,
         position: Option<(usize, usize)>,
@@ -26,11 +37,18 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Launch, String> {
     let mut paths = Vec::new();
     let mut position = None;
     let mut literal = false;
-    for arg in args {
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
         match arg.to_str().filter(|_| !literal) {
             Some("--") => literal = true,
             Some("-h" | "--help") => return Ok(Launch::Help),
             Some("-V" | "--version") => return Ok(Launch::Version),
+            Some("--uninstall") => {
+                if paths.is_empty() && position.is_none() && args.next().is_none() {
+                    return Ok(Launch::Uninstall);
+                }
+                return Err(format!("Use {COMMAND} --uninstall by itself."));
+            }
             Some(value) if value.starts_with('+') && paths.is_empty() && position.is_none() => {
                 let (line, column) = value[1..].split_once(':').unwrap_or((&value[1..], "1"));
                 position = line
@@ -56,16 +74,51 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Launch, String> {
     Ok(Launch::Edit { paths, position })
 }
 
+fn uninstall() -> io::Result<()> {
+    let path = env::current_exe()?;
+    let expected = || {
+        io::Error::other(format!(
+            "Expected a regular {COMMAND} executable at {}.",
+            path.display()
+        ))
+    };
+    if path.file_name() != Some(OsStr::new(COMMAND)) {
+        return Err(expected());
+    }
+    let target = fs::symlink_metadata(&path)?;
+    if !target.is_file() {
+        return Err(expected());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let running = fs::metadata("/proc/self/exe")?;
+        if (target.dev(), target.ino()) != (running.dev(), running.ino()) {
+            return Err(io::Error::other(
+                "The executable changed on disk. Run the installed command again.",
+            ));
+        }
+    }
+    fs::remove_file(&path).map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!("Could not remove {} · {error}", path.display()),
+        )
+    })?;
+    println!("Removed {}", path.display());
+    Ok(())
+}
+
 fn main() -> ExitCode {
     let result = match parse(env::args_os().skip(1)) {
         Ok(Launch::Help) => {
-            println!("{COMMAND} — terminal text editor\n\nUsage: {COMMAND} [+LINE[:COLUMN]] [--] [FILE …]\n       {COMMAND} --help | --version\n\nLine and column start at 1. F1 opens help inside the editor.");
+            println!("{COMMAND} — terminal text editor\n\nUsage: {COMMAND} [+LINE[:COLUMN]] [--] [FILE …]\n       {COMMAND} --help | --version | --uninstall\n\nLine and column start at 1. F1 opens help inside the editor.\n--uninstall removes this executable and keeps configuration and recovery drafts.");
             return ExitCode::SUCCESS;
         }
         Ok(Launch::Version) => {
             println!("{COMMAND} {}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;
         }
+        Ok(Launch::Uninstall) => uninstall().map_err(Into::into),
         Ok(Launch::Edit { paths, position }) => {
             if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
                 Err("An interactive terminal is required. Use ssh -t for a remote command.".into())
@@ -98,5 +151,27 @@ mod tests {
             })
         );
         assert!(parse(["+0", "note"].map(OsString::from)).is_err());
+    }
+
+    #[test]
+    fn uninstall_requires_a_standalone_flag() {
+        assert_eq!(
+            parse([OsString::from("--uninstall")]),
+            Ok(Launch::Uninstall)
+        );
+        for args in [
+            ["--uninstall", "notes"],
+            ["notes", "--uninstall"],
+            ["+2", "--uninstall"],
+        ] {
+            assert!(parse(args.map(OsString::from)).is_err());
+        }
+        assert_eq!(
+            parse(["--", "--uninstall"].map(OsString::from)),
+            Ok(Launch::Edit {
+                paths: vec![PathBuf::from("--uninstall")],
+                position: None,
+            })
+        );
     }
 }

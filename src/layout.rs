@@ -24,14 +24,21 @@ pub struct Geometry {
 }
 
 impl Geometry {
-    pub fn new(width: usize, height: usize, lines: usize, numbers: bool, tabs: bool) -> Self {
+    pub fn new(
+        width: usize,
+        height: usize,
+        lines: usize,
+        numbers: bool,
+        tabs: bool,
+        mascot: bool,
+    ) -> Self {
         let digits = lines.to_string().len();
         let gutter = if numbers && width > digits + 9 {
             digits + 3
         } else {
             0
         };
-        let header = if width >= 55 && height >= 10 {
+        let header = if mascot && width >= 55 && height >= 10 {
             MASCOT_HEADER_ROWS
         } else {
             1
@@ -95,7 +102,7 @@ pub struct Line {
 }
 
 impl Line {
-    fn new(text: String, start: usize, chars: usize, tab: usize, wrap: Option<usize>) -> Self {
+    pub fn new(text: String, start: usize, chars: usize, tab: usize, wrap: Option<usize>) -> Self {
         let wrap = wrap.filter(|_| text.len() <= MAX_WRAP_BYTES);
         let simple = text.bytes().all(|byte| matches!(byte, b' '..=b'~'));
         let mut segments = Vec::new();
@@ -407,7 +414,7 @@ mod tests {
     fn wrap_prefers_word_boundaries_and_maps_the_second_row() {
         let doc = Document::new(Rope::from_str("hello world!!\nnext"), false, false);
         let config = Config::default();
-        let geometry = Geometry::new(8, 10, 2, false, false);
+        let geometry = Geometry::new(8, 10, 2, false, false, true);
         let mut view = View::default();
         view.prepare(&doc, geometry, &config);
         assert_eq!(view.line(&doc, 0).parts(), 2);

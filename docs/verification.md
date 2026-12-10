@@ -17,6 +17,14 @@ Ferlie 0.1.0 was verified locally on Linux x86_64 with Rust 1.100.1.
 
 The filename highlight was checked in xterm with the dark theme at 84 columns and the light theme at 55 columns. The monochrome rendering tests cover the compact header, the centered filename, and its unsaved-change indicator. The [screenshot](editor.png) shows the dark theme. The [terminal recording](editor.cast) shows selection, search, editing, and saving. Play it with `asciinema play docs/editor.cast`.
 
+## Appearance customizer
+
+On Linux x86_64 with Rust 1.100.1, formatting and Clippy passed along with 18 Rust tests, 12 PTY tests run as an unprivileged user, and 3 installer tests. The PTY suite used `TERM=xterm-256color` and covered menu entry, live preview, cancel, session apply, saved settings after restart, and retry after a save error. A local `xterm-direct` display was used to inspect both color themes at 80 × 19 and `NO_COLOR` at 51 × 18.
+
+## Command-line uninstall
+
+On Linux x86_64, an unprivileged installer test invoked `ferlie --uninstall` without a terminal. The launched executable was removed, and the second installation, configuration, and recovery draft were preserved.
+
 ## Performance
 
 Measured on Linux x86_64 with an Intel Xeon Gold 6230R and four exposed CPUs. The stripped x86_64 release binary was 4.58 MiB. Medians use nine launches for small files and five for each larger file. Startup includes spawning the process under a 100 × 30 PTY and painting its first frame. Save time includes a one-character edit, file and directory synchronization, and the saved status. The filesystem cache was warm for repeated runs.

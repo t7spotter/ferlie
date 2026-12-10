@@ -1,6 +1,8 @@
+mod appearance;
+
 use crate::{
     app::{Action, App, Field, Hit, Menu, Overlay, Pending, Prompt},
-    config::Theme,
+    config::{Accent, Theme},
     layout::MASCOT_HEADER_ROWS,
 };
 use ratatui::{
@@ -35,7 +37,7 @@ impl Colors {
     fn detect(theme: Theme) -> Self {
         let term = std::env::var("TERM").unwrap_or_default();
         let colorterm = std::env::var("COLORTERM").unwrap_or_default();
-        if theme == Theme::Mono || term == "dumb" {
+        if theme == Theme::Mono {
             Self::Mono
         } else if matches!(colorterm.as_str(), "truecolor" | "24bit") || term.ends_with("-direct") {
             Self::True
@@ -134,7 +136,8 @@ struct Palette {
 }
 
 impl Palette {
-    fn new(theme: Theme) -> Self {
+    fn new(theme: Theme, accent: Accent) -> Self {
+        let theme = theme.effective();
         let colors = Colors::detect(theme);
         let light = theme == Theme::Light;
         let c = |d, l, basic| colors.color(if light { l } else { d }, basic);
@@ -144,10 +147,53 @@ impl Palette {
         let panel = c((40, 50, 64), (218, 228, 225), Color::Reset);
         let current = c((23, 31, 42), (235, 241, 238), Color::Reset);
         let quiet = c((143, 160, 181), (75, 96, 108), Color::Reset);
+        let (dark_ink, light_ink, dark_basic, light_basic, dark_selection, light_selection) =
+            match accent {
+                Accent::Teal => (
+                    (116, 224, 199),
+                    (14, 89, 73),
+                    Color::Cyan,
+                    Color::Blue,
+                    (38, 99, 97),
+                    (25, 100, 87),
+                ),
+                Accent::Blue => (
+                    (145, 196, 255),
+                    (31, 77, 149),
+                    Color::LightBlue,
+                    Color::Blue,
+                    (41, 79, 131),
+                    (41, 88, 152),
+                ),
+                Accent::Violet => (
+                    (210, 178, 255),
+                    (94, 53, 147),
+                    Color::LightMagenta,
+                    Color::Magenta,
+                    (85, 60, 127),
+                    (101, 69, 149),
+                ),
+                Accent::Amber => (
+                    (255, 202, 114),
+                    (116, 65, 14),
+                    Color::LightYellow,
+                    Color::Yellow,
+                    (104, 74, 34),
+                    (132, 79, 32),
+                ),
+                Accent::Rose => (
+                    (255, 168, 192),
+                    (139, 43, 76),
+                    Color::LightRed,
+                    Color::Red,
+                    (115, 59, 83),
+                    (145, 59, 92),
+                ),
+            };
         let accent = c(
-            (116, 224, 199),
-            (14, 89, 73),
-            if light { Color::Blue } else { Color::Cyan },
+            dark_ink,
+            light_ink,
+            if light { light_basic } else { dark_basic },
         );
         let brand_mark = c((47, 174, 176), (13, 108, 119), Color::Cyan);
         let brand_highlight = c((132, 238, 222), (37, 151, 143), Color::LightCyan);
@@ -160,7 +206,7 @@ impl Palette {
             Colors::Mono | Colors::Basic => Style::default().add_modifier(Modifier::REVERSED),
             _ => Style::default()
                 .fg(c((242, 255, 251), (255, 255, 255), Color::Reset))
-                .bg(c((38, 99, 97), (25, 100, 87), Color::Reset)),
+                .bg(c(dark_selection, light_selection, Color::Reset)),
         };
         let matched = match colors {
             Colors::Mono | Colors::Basic => Style::default().add_modifier(Modifier::UNDERLINED),
@@ -184,7 +230,10 @@ impl Palette {
             brand_mark,
             brand_highlight,
             quiet: Style::default().fg(quiet),
-            current: base.bg(current),
+            current: match colors {
+                Colors::Mono | Colors::Basic => base.add_modifier(Modifier::BOLD),
+                _ => base.bg(current),
+            },
             accent: Style::default().fg(accent).add_modifier(Modifier::BOLD),
             panel: base.bg(panel),
             field: base,
@@ -219,6 +268,7 @@ const HELP: &[(&str, &str)] = &[
     ("Ctrl+G", "Go to line or line:column"),
     ("Ctrl+Page Up / Down", "Switch tabs"),
     ("F2", "Toggle mouse for terminal selection"),
+    ("F6", "Customize appearance"),
     ("F10", "Menus · Left / Right to switch"),
     ("F1 / Esc", "Help / close dialog"),
     ("Terminal Paste", "Paste from the local system over SSH"),
@@ -289,7 +339,7 @@ fn hit(hits: &mut Vec<Hit>, x: usize, y: usize, width: usize, action: Action) {
     }
 }
 
-fn draw_mascot(buffer: &mut Buffer, x: usize, palette: &Palette) {
+fn draw_mascot(buffer: &mut Buffer, x: usize, y: usize, palette: &Palette) {
     let ink = |pixel| match pixel {
         b'+' => Some(palette.brand_highlight),
         b'o' => Some(palette.brand_mark),
@@ -308,7 +358,7 @@ fn draw_mascot(buffer: &mut Buffer, x: usize, palette: &Palette) {
                 (None, Some(lower)) => ("▄", bar.fg(lower)),
                 (None, None) => continue,
             };
-            put(buffer, x + column, row, 1, symbol, style);
+            put(buffer, x + column, y + row, 1, symbol, style);
         }
     }
 }
@@ -343,7 +393,7 @@ fn draw_header(buffer: &mut Buffer, app: &mut App, palette: &Palette) {
             palette.bar.patch(palette.accent),
         );
         if header == MASCOT_HEADER_ROWS {
-            draw_mascot(buffer, brand_width, palette);
+            draw_mascot(buffer, brand_width, 0, palette);
             brand_width + MASCOT_PIXELS[0].len() + 1
         } else {
             brand_width + 1
@@ -457,10 +507,8 @@ fn draw_document(buffer: &mut Buffer, app: &mut App, palette: &Palette) -> Optio
         Some(Overlay::Prompt(prompt)) if prompt.kind.search() => prompt.fields[0].text.as_str(),
         _ => "",
     };
-    if let Some(last) = rows
-        .last()
-        .filter(|_| app.config.syntax && !matches!(palette.colors, Colors::Mono))
-    {
+    let syntax_enabled = app.config.syntax && !matches!(palette.colors, Colors::Mono);
+    if let Some(last) = rows.last().filter(|_| syntax_enabled) {
         let path = tab.location.as_ref().map(|loc| loc.display.as_path());
         tab.syntax.prepare(
             &tab.doc,
@@ -473,7 +521,7 @@ fn draw_document(buffer: &mut Buffer, app: &mut App, palette: &Palette) -> Optio
     let mut cursor = None;
     for (index, row) in rows.into_iter().enumerate() {
         let y = index + geo.top;
-        let style = if row.line == caret.line {
+        let style = if app.config.highlight_line && row.line == caret.line {
             palette.current
         } else {
             palette.base
@@ -514,7 +562,7 @@ fn draw_document(buffer: &mut Buffer, app: &mut App, palette: &Palette) -> Optio
             _ => Vec::new(),
         };
         let mut matches = matches.into_iter().peekable();
-        let syntax = if app.config.syntax {
+        let syntax = if syntax_enabled {
             tab.syntax.line(row.line)
         } else {
             &[]
@@ -905,6 +953,7 @@ fn draw_overlay(
     let overlay = app.overlay.as_mut()?;
     let bounds = match overlay {
         Overlay::Prompt(prompt) => panel(area, 66, prompt.kind.fields().len() + 3, true),
+        Overlay::Appearance(_) => panel(area, 76, if area.width < 68 { 21 } else { 15 }, false),
         Overlay::Confirm { .. } => panel(area, 47, 3, false),
         Overlay::Help { .. } => panel(area, 70, HELP.len() + 2, false),
         Overlay::Menu { kind, .. } => {
@@ -942,6 +991,7 @@ fn draw_overlay(
     };
     match overlay {
         Overlay::Prompt(prompt) => return dialog.prompt(prompt),
+        Overlay::Appearance(editor) => appearance::draw(&mut dialog, editor),
         Overlay::Confirm { pending, index } => {
             let count = app.tabs.iter().filter(|tab| tab.doc.dirty()).count();
             let title = if *pending == Pending::Quit && count > 1 {
@@ -1060,7 +1110,7 @@ pub fn render(frame: &mut Frame<'_>, app: &mut App) {
     app.prepare(area.width, area.height);
     app.hits.clear();
     app.overlay_area = None;
-    let palette = Palette::new(app.config.theme);
+    let palette = Palette::new(app.config.theme, app.config.accent);
     let buffer = frame.buffer_mut();
     fill(buffer, area, palette.base);
     draw_header(buffer, app, &palette);
@@ -1177,6 +1227,7 @@ mod tests {
             for action in [
                 Action::Help,
                 Action::EditMenu,
+                Action::Appearance,
                 Action::Open,
                 Action::Replace,
                 Action::Goto,
@@ -1184,6 +1235,34 @@ mod tests {
                 app.act(action);
                 terminal.draw(|frame| render(frame, &mut app)).unwrap();
                 app.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+            }
+        }
+    }
+
+    #[test]
+    fn appearance_keeps_every_focused_control_visible_after_resize() {
+        use crate::appearance::{Setting, FOCUS_COUNT};
+
+        let mut app = App::new(Vec::new(), None).unwrap();
+        app.act(Action::Appearance);
+        for (width, height) in [(80, 18), (53, 20), (42, 12), (18, 5), (1, 1)] {
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+            for _ in 0..FOCUS_COUNT {
+                terminal.draw(|frame| render(frame, &mut app)).unwrap();
+                let Some(Overlay::Appearance(editor)) = &app.overlay else {
+                    panic!("appearance must stay open");
+                };
+                let expected = if editor.focus < Setting::ALL.len() {
+                    Action::AppearanceChange(editor.focus, true)
+                } else {
+                    Action::AppearanceFinish(editor.focus - Setting::ALL.len())
+                };
+                assert!(
+                    app.hits.iter().any(|hit| hit.action == expected),
+                    "{width}×{height}, focus {}",
+                    editor.focus
+                );
+                app.key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
             }
         }
     }

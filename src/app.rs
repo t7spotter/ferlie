@@ -1,6 +1,7 @@
 use crate::{
+    appearance::{self, Setting},
     clipboard::Clipboard,
-    config::{Config, Theme},
+    config::Config,
     disk::{self, Location},
     document::{binary_control, Document, Edit, Selection, MAX_TEXT_BYTES},
     layout::{Geometry, Row, View},
@@ -84,7 +85,10 @@ pub enum Action {
     Wrap,
     Mouse,
     Syntax,
-    Theme,
+    Appearance,
+    AppearanceFocus(usize),
+    AppearanceChange(usize, bool),
+    AppearanceFinish(usize),
     Tab(usize),
     PrevTab,
     NextTab,
@@ -115,11 +119,11 @@ pub const EDIT_MENU: &[(&str, &str, Action)] = &[
 ];
 
 pub const VIEW_MENU: &[(&str, &str, Action)] = &[
+    ("Appearance…", "F6", Action::Appearance),
     ("Line numbers", "", Action::Numbers),
     ("Word wrap", "", Action::Wrap),
     ("Mouse capture", "F2", Action::Mouse),
     ("Syntax colors", "", Action::Syntax),
-    ("Theme", "", Action::Theme),
 ];
 
 #[derive(Clone, Copy)]
@@ -294,6 +298,7 @@ pub enum Overlay {
     Help {
         offset: usize,
     },
+    Appearance(appearance::Editor),
     Prompt(Prompt),
     Confirm {
         pending: Pending,
@@ -341,7 +346,7 @@ impl App {
             status,
             overlay: None,
             search: Search::default(),
-            geo: Geometry::new(1, 1, 1, false, false),
+            geo: Geometry::new(1, 1, 1, false, false, false),
             hits: Vec::new(),
             overlay_area: None,
             exiting: false,
@@ -404,6 +409,7 @@ impl App {
             self.tab().doc.text().len_lines(),
             self.config.line_numbers,
             self.tabs.len() > 1,
+            self.config.mascot,
         );
         let resized = dimensions != self.geo;
         self.geo = dimensions;
@@ -849,6 +855,39 @@ impl App {
         self.edited();
     }
 
+    fn finish_appearance(&mut self, mut editor: appearance::Editor, button: usize) {
+        let status = match button {
+            0 => "Appearance applied for this session".into(),
+            1 => match editor.draft.save_appearance() {
+                Ok(warning) => warning.unwrap_or_else(|| "Appearance saved as default".into()),
+                Err(error) => {
+                    editor.focus = Setting::ALL.len() + button;
+                    let error = format!("Could not save appearance · {error}");
+                    self.status = Some(error.clone());
+                    editor.error = Some(error);
+                    self.overlay = Some(Overlay::Appearance(editor));
+                    return;
+                }
+            },
+            _ => return,
+        };
+        let wrap_changed = self.config.word_wrap != editor.draft.word_wrap;
+        let layout_changed = wrap_changed
+            || self.config.line_numbers != editor.draft.line_numbers
+            || self.config.mascot != editor.draft.mascot;
+        self.config.apply_appearance(&editor.draft);
+        if wrap_changed {
+            for tab in &mut self.tabs {
+                tab.view.top.part = 0;
+                tab.view.left = 0;
+            }
+        }
+        if layout_changed {
+            self.edited();
+        }
+        self.status = Some(status);
+    }
+
     pub fn act(&mut self, action: Action) {
         self.status = None;
         let old = self.overlay.take();
@@ -944,11 +983,25 @@ impl App {
                 );
             }
             Action::Syntax => self.config.syntax = !self.config.syntax,
-            Action::Theme => {
-                self.config.theme = match self.config.theme {
-                    Theme::Dark => Theme::Light,
-                    Theme::Light => Theme::Mono,
-                    Theme::Mono => Theme::Dark,
+            Action::Appearance => {
+                self.drag = None;
+                self.overlay = Some(Overlay::Appearance(appearance::Editor::new(&self.config)));
+            }
+            Action::AppearanceFocus(index) => {
+                if let Some(Overlay::Appearance(mut editor)) = old {
+                    editor.focus = index;
+                    self.overlay = Some(Overlay::Appearance(editor));
+                }
+            }
+            Action::AppearanceChange(index, forward) => {
+                if let Some(Overlay::Appearance(mut editor)) = old {
+                    editor.change(index, forward);
+                    self.overlay = Some(Overlay::Appearance(editor));
+                }
+            }
+            Action::AppearanceFinish(button) => {
+                if let Some(Overlay::Appearance(editor)) = old {
+                    self.finish_appearance(editor, button);
                 }
             }
             Action::Tab(index) => self.switch(index),
@@ -1088,6 +1141,27 @@ impl App {
                     },
                 });
             }
+            Overlay::Appearance(mut editor) => {
+                match key.code {
+                    KeyCode::Up | KeyCode::BackTab => editor.move_focus(false),
+                    KeyCode::Down => editor.move_focus(true),
+                    KeyCode::Tab => editor.move_focus(!shift),
+                    KeyCode::Left | KeyCode::Right => {
+                        editor.move_horizontal(key.code == KeyCode::Right)
+                    }
+                    KeyCode::Home => editor.focus = 0,
+                    KeyCode::End => editor.focus = appearance::FOCUS_COUNT - 1,
+                    KeyCode::Enter | KeyCode::Char(' ') => {
+                        if let Some(button) = editor.focus.checked_sub(Setting::ALL.len()) {
+                            self.finish_appearance(editor, button);
+                            return;
+                        }
+                        editor.change(editor.focus, true);
+                    }
+                    _ => {}
+                }
+                self.overlay = Some(Overlay::Appearance(editor));
+            }
         }
     }
 
@@ -1144,6 +1218,7 @@ impl App {
         match key.code {
             KeyCode::F(10) => self.act(Action::FileMenu),
             KeyCode::F(4) => self.act(Action::Replace),
+            KeyCode::F(6) => self.act(Action::Appearance),
             KeyCode::Left
             | KeyCode::Right
             | KeyCode::Up
@@ -1194,6 +1269,12 @@ impl App {
                     *index = index
                         .saturating_add_signed(wheel)
                         .min(kind.entries().len() - 1)
+                }
+                Some(Overlay::Appearance(editor)) => {
+                    editor.focus = editor
+                        .focus
+                        .saturating_add_signed(wheel.signum())
+                        .min(appearance::FOCUS_COUNT - 1);
                 }
                 Some(_) => {}
                 None => self.scroll(wheel),

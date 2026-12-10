@@ -24,6 +24,7 @@ ssh -t user@server ferlie /path/to/file
 | Ctrl+Page Up / Down | Switch tabs. Click a tab when your terminal uses these keys for its own tabs. |
 | F1 / Esc | Help / close a dialog or clear selection |
 | F2 | Toggle mouse capture |
+| F6 | Open Appearance. Arrow keys move and change values. Tab reaches Apply, Save as default, and Cancel. |
 | F10 | Open menus. Left and Right switch menus. Enter runs an action. |
 
 Many terminals reserve keys for the host application. The editor receives only the sequences the terminal sends. In legacy terminals **Ctrl+H** and Backspace can be identical. **F4** and **Edit → Find and replace** are always available through input the terminal supports. **File → Save as** works even without a distinct Ctrl+Shift+S sequence. On some desktops **F10** opens a terminal menu. Use the clickable menu in that case.

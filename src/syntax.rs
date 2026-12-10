@@ -162,7 +162,7 @@ impl Syntax {
     }
 }
 
-fn config_spans(line: &str, light: bool) -> Spans {
+pub fn config_spans(line: &str, light: bool) -> Spans {
     let (label, string, literal, comment) = if light {
         (
             Color::Rgb(22, 94, 103),

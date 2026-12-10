@@ -30,7 +30,9 @@ The installer selects an x86_64 or ARM64 binary, verifies its SHA-256 checksum, 
 
 Rerun the latest-release install command to update Ferlie. If you installed with `--bin-dir`, pass the same directory again. The installer verifies the download before replacing the existing binary. Run `ferlie --version` to check the installed version.
 
-To uninstall, run `sh install.sh --uninstall` with the same `--bin-dir` if you supplied one. Updating and uninstalling preserve config and recovery files.
+Run `ferlie --uninstall` on the machine where Ferlie is installed. It removes the executable you launched and preserves config and recovery files. If you have multiple copies or installed outside `PATH`, run the copy you want to remove by its full path. The command also works over SSH without an interactive terminal.
+
+For older release binaries, run `sh install.sh --uninstall` with the same `--bin-dir` if you supplied one. For a Cargo-managed installation, use `cargo uninstall ferlie` to update Cargo’s installation records.
 
 ### Build from source
 
@@ -61,8 +63,11 @@ Open a new path and press **Ctrl+S** to create the file. **File → Save as** wr
 | Find / find and replace / go to line | Ctrl+F / Ctrl+H or F4 / Ctrl+G |
 | Word movement / line edges | Ctrl+Left or Right / Home or End |
 | Help / temporarily disable mouse capture | F1 / F2 |
+| Customize appearance | F6 |
 
 Click to place the caret. Drag to select. Double-click selects a word and triple-click selects a logical line. Use your terminal’s native Paste command for local clipboard text during SSH sessions. The editor reports which clipboard it used for copy and paste.
+
+Open **View → Appearance** to preview themes, accent colors, and editor layout. Choose **Apply** for this session or **Save as default** for future launches.
 
 Ferlie supports UTF-8, LF and CRLF, configurable tabs and wrapping, syntax highlighting, and tabs for multiple files. In-place saves use a same-directory atomic replacement after checking for external edits. If the file changed on disk, use **Save as** to keep your draft in a separate file.
 

@@ -23,7 +23,7 @@ CSI = re.compile(rb"\x1b\[[0-?]*[ -/]*[@-~]")
 OSC = re.compile(rb"\x1b\][^\x07]*(?:\x07|\x1b\\)")
 UP, DOWN, RIGHT, END = b"\x1b[A", b"\x1b[B", b"\x1b[C", b"\x1b[F"
 SHIFT_RIGHT = b"\x1b[1;2C"
-F4, F10 = b"\x1bOS", b"\x1b[21~"
+F4, F6, F10 = b"\x1bOS", b"\x1b[17~", b"\x1b[21~"
 
 
 def control(letter):
@@ -308,6 +308,57 @@ class EditorPTY(unittest.TestCase):
         self.assertIn("terminal copy requested", plain(data))
         output = session.send(END + control("v") + control("s"))
         session.assert_file(path, b"hello\nworldhello\nworld", output)
+        self.finish(session)
+
+    def test_appearance_preview_cancel_apply_and_save(self):
+        config = self.work / "config" / "ferlie" / "config.toml"
+        config.parent.mkdir(parents=True)
+        before = b"# Personal settings\r\n\"theme\"  = 'dark' # keep this\r\ntab_size = 8\r\nosc52 = true\r\n"
+        config.write_bytes(before)
+        config.chmod(0o640)
+        session, path = self.start(data=b"hello\nworld\n")
+        self.assertIn("Appearance", plain(session.send(click(70, 1) + b"\r")))
+        self.assertIn("Live preview", plain(session.send(RIGHT)))
+        session.send(b"\x1b", stop=lambda data: b"\x1b[?25h" in data)
+        self.assertEqual(config.read_bytes(), before)
+        self.assertIn("Dark", plain(session.send(F6)))
+        self.assertIn("Appearance applied", plain(session.send(RIGHT + b"\t" * 7 + b"\r")))
+        self.assertEqual(config.read_bytes(), before)
+        self.assertIn("Light", plain(session.send(F6)))
+        # Choose Violet, switch off line numbers, then save the draft.
+        session.send(b"\t" + RIGHT * 2 + b"\t " + b"\t" * 6)
+        output = session.send(b"\r")
+        self.assertIn("Appearance saved as default", plain(output))
+        content = config.read_bytes()
+        self.assertEqual(content.splitlines()[:4], before.replace(b"'dark'", b'"light"').splitlines())
+        self.assertIn(b'accent = "violet"\r\n', content)
+        self.assertIn(b"line_numbers = false\r\n", content)
+        self.assertEqual(config.stat().st_mode & 0o777, 0o640)
+        self.assertEqual(path.read_bytes(), b"hello\nworld\n")
+        self.finish(session)
+
+        second, _ = self.start()
+        reopened = plain(second.send(F6))
+        self.assertIn("Light", reopened)
+        self.assertIn("Violet", reopened)
+        second.send(b"\x1b", stop=lambda data: b"\x1b[?25h" in data)
+        self.finish(second)
+
+    def test_appearance_save_error_keeps_draft_with_no_color(self):
+        config = self.work / "config" / "ferlie" / "config.toml"
+        session = Session([BINARY], self.work, extra_env={"NO_COLOR": "1"})
+        self.addCleanup(session.close)
+        session.ready()
+        self.assertIn("NO_COLORisset", re.sub(r"\s+", "", plain(session.send(F6))))
+        session.send(RIGHT + b"\t" * 8)
+        config.parent.mkdir(parents=True)
+        config.write_text('theme = "unfinished\n')
+        self.assertIn("Could not save appearance", plain(session.send(b"\r")))
+        self.assertEqual(config.read_text(), 'theme = "unfinished\n')
+        config.write_text("tab_size = 6\n")
+        self.assertIn("Appearance saved as default", plain(session.send(b"\r")))
+        self.assertIn('theme = "light"', config.read_text())
+        self.assertIn("tab_size = 6", config.read_text())
         self.finish(session)
 
 
