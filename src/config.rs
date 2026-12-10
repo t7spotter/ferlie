@@ -3,6 +3,7 @@ use serde::Deserialize;
 use std::{
     collections::BTreeMap,
     env, fs, io,
+    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
 };
 
@@ -49,7 +50,7 @@ pub enum Accent {
 }
 
 #[derive(Clone, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct Config {
     pub theme: Theme,
     pub accent: Accent,
@@ -66,6 +67,25 @@ pub struct Config {
     pub osc52: bool,
     pub update_check: bool,
 }
+
+/// Settings this version understands. Others are reported and ignored, so a newer
+/// configuration file still loads.
+const KNOWN_SETTINGS: [&str; 14] = [
+    "theme",
+    "accent",
+    "highlight_line",
+    "mascot",
+    "minimap",
+    "tab_size",
+    "line_numbers",
+    "word_wrap",
+    "auto_indent",
+    "mouse",
+    "syntax",
+    "spaces",
+    "osc52",
+    "update_check",
+];
 
 impl Default for Config {
     fn default() -> Self {
@@ -130,20 +150,28 @@ pub fn state_dir() -> Option<PathBuf> {
     Some(base.join(COMMAND))
 }
 
+/// Creates a directory for Ferlie's own files, readable only by the user. Existing
+/// directories keep their permissions.
+pub fn create_private_dir(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(path)
+}
+
 impl Config {
     pub fn load() -> (Self, Option<String>) {
         let result = path().map(|path| {
             match fs::read_to_string(&path) {
-                Ok(source) => toml::from_str::<Self>(source.trim_start_matches('\u{feff}'))
-                    .map(Some)
-                    .map_err(|error| error.to_string()),
+                Ok(source) => Self::parse(source.trim_start_matches('\u{feff}')).map(Some),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
                 Err(error) => Err(error.to_string()),
             }
             .map_err(|error| format!("{} · {error}", path.display()))
         });
         let (mut config, warning) = match result {
-            Some(Ok(Some(config))) => (config, None),
+            Some(Ok(Some((config, unknown)))) => (config, unknown),
             Some(Err(error)) => (Self::default(), Some(format!("Using defaults · {error}"))),
             _ => (Self::default(), None),
         };
@@ -154,6 +182,19 @@ impl Config {
             warning
         };
         (config, warning)
+    }
+
+    fn parse(source: &str) -> Result<(Self, Option<String>), String> {
+        let config = toml::from_str::<Self>(source).map_err(|error| error.to_string())?;
+        let table = toml::from_str::<toml::Table>(source).map_err(|error| error.to_string())?;
+        let unknown: Vec<_> = table
+            .keys()
+            .filter(|key| !KNOWN_SETTINGS.contains(&key.as_str()))
+            .map(String::as_str)
+            .collect();
+        let warning = (!unknown.is_empty())
+            .then(|| format!("Ignored unknown settings: {}", unknown.join(", ")));
+        Ok((config, warning))
     }
 
     pub fn apply_appearance(&mut self, draft: &Self) {
@@ -173,7 +214,18 @@ impl Config {
 
     fn save_appearance_to(&self, path: &Path) -> io::Result<Option<String>> {
         if let Some(directory) = path.parent() {
-            fs::create_dir_all(directory)?;
+            create_private_dir(directory)?;
+        }
+        // A configuration file that Ferlie creates stays private. Later saves keep its mode.
+        let created = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path);
+        if let Err(error) = created {
+            if error.kind() != io::ErrorKind::AlreadyExists {
+                return Err(error);
+            }
         }
         let (mut doc, mut location) = disk::open(path)?;
         // Check writability even when the requested values match the current file.
@@ -255,5 +307,48 @@ impl Config {
             updated.replace_range(span, value);
         }
         Ok(updated)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn documented_settings_load_and_unknown_settings_are_reported() {
+        let docs = include_str!("../docs/configuration.md");
+        let example = docs
+            .split("```toml\n")
+            .nth(1)
+            .and_then(|rest| rest.split("```").next())
+            .unwrap();
+        let (config, warning) = Config::parse(example).unwrap();
+        assert_eq!(warning, None);
+        assert!(config.update_check);
+        assert_eq!(example.lines().count(), KNOWN_SETTINGS.len());
+
+        let (config, warning) =
+            Config::parse("tab_size = 2\nfuture_option = true\ntheme = \"light\"\n").unwrap();
+        assert_eq!((config.tab_size, config.theme), (2, Theme::Light));
+        assert_eq!(warning.unwrap(), "Ignored unknown settings: future_option");
+        assert!(Config::parse("tab_size = \"wide\"\n").is_err());
+    }
+
+    #[test]
+    fn a_new_configuration_file_and_its_folder_are_private() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("nested/ferlie/config.toml");
+        let config = Config {
+            theme: Theme::Light,
+            ..Config::default()
+        };
+        config.save_appearance_to(&path).unwrap();
+        assert!(std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("theme = \"light\""));
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&path), 0o600);
+        assert_eq!(mode(path.parent().unwrap()), 0o700);
     }
 }

@@ -400,7 +400,7 @@ fn copy_attributes(source: &File, destination: &File) -> io::Result<()> {
 pub fn recover(doc: &Document) -> io::Result<PathBuf> {
     let directory = config::recovery_dir()
         .ok_or_else(|| io::Error::other("No recovery directory is configured."))?;
-    fs::create_dir_all(&directory)?;
+    config::create_private_dir(&directory)?;
     let mut temp = tempfile::Builder::new()
         .prefix("draft-")
         .suffix(".txt")

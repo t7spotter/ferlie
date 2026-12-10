@@ -133,7 +133,7 @@ fn check_in_background(directory: &Path, request: &Mutex<u32>) {
 }
 
 fn lock(directory: &Path) -> Option<File> {
-    fs::create_dir_all(directory).ok()?;
+    config::create_private_dir(directory).ok()?;
     let file = OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -168,7 +168,7 @@ fn read_small(path: &Path) -> Option<String> {
 }
 
 fn write_atomically(directory: &Path, path: &Path, text: &str) -> io::Result<()> {
-    fs::create_dir_all(directory)?;
+    config::create_private_dir(directory)?;
     let mut temp = tempfile::Builder::new()
         .prefix(".update-")
         .tempfile_in(directory)?;

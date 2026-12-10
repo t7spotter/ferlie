@@ -720,6 +720,8 @@ class EditorPTY(unittest.TestCase):
         self.assertEqual(len(drafts), 1)
         self.assertEqual(drafts[0].read_bytes(), b"unsaved original")
         self.assertEqual(drafts[0].stat().st_mode & 0o777, 0o600)
+        for folder in (drafts[0].parent, drafts[0].parent.parent):
+            self.assertEqual(folder.stat().st_mode & 0o777, 0o700, folder)
         self.assertEqual(path.read_bytes(), b"original")
 
     def test_terminal_hangup_exits_and_recovers_dirty_text(self):
