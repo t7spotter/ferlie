@@ -1,0 +1,82 @@
+name: Release
+on:
+  push:
+    tags: ['v[0-9]*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+
+jobs:
+  checks:
+    uses: ./.github/workflows/ci.yml
+  binaries:
+    needs: checks
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+            asset: linux-x86_64
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            asset: linux-arm64
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+            asset: macos-x86_64
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            asset: macos-arm64
+    runs-on: ${{ matrix.runner }}
+    env:
+      TARGET: ${{ matrix.target }}
+      ASSET: ${{ matrix.asset }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --target "$TARGET"
+      - name: Build and verify the release asset
+        shell: bash
+        run: |
+          metadata=$(cargo +stable metadata --no-deps --format-version 1)
+          binary=$(jq -er '.packages[0].name' <<< "$metadata")
+          version=$(jq -er '.packages[0].version' <<< "$metadata")
+          test "$GITHUB_REF_NAME" = "v$version"
+          cargo +stable build --locked --release --target "$TARGET"
+          mkdir dist
+          cp "target/$TARGET/release/$binary" "dist/$ASSET"
+          test "$(dist/"$ASSET" --version)" = "$binary $version"
+          python3 tests/pty_editor.py "dist/$ASSET"
+          cd dist
+          shasum -a 256 "$ASSET" > "$ASSET.sha256"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ${{ matrix.asset }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: binaries
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Check the release bundle
+        run: |
+          cd dist
+          for asset in linux-x86_64 linux-arm64 macos-x86_64 macos-arm64; do
+            sha256sum -c "$asset.sha256"
+          done
+      - name: Publish one release with all eight assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --title "$GITHUB_REF_NAME"

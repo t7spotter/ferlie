@@ -1,0 +1,357 @@
+#!/usr/bin/env python3
+"""Exercise the real binary over a controlling Unix PTY."""
+import codecs
+import errno
+import fcntl
+import json
+import os
+from pathlib import Path
+import pty
+import re
+import select
+import signal
+import struct
+import subprocess
+import sys
+import tempfile
+import termios
+import time
+import unittest
+
+BINARY = Path(sys.argv.pop(1) if len(sys.argv) > 1 else "target/debug/ferlie").resolve()
+CSI = re.compile(rb"\x1b\[[0-?]*[ -/]*[@-~]")
+OSC = re.compile(rb"\x1b\][^\x07]*(?:\x07|\x1b\\)")
+UP, DOWN, RIGHT, END = b"\x1b[A", b"\x1b[B", b"\x1b[C", b"\x1b[F"
+SHIFT_RIGHT = b"\x1b[1;2C"
+F4, F10 = b"\x1bOS", b"\x1b[21~"
+
+
+def control(letter):
+    return bytes([ord(letter.lower()) & 31])
+
+
+def paste(text):
+    return b"\x1b[200~" + text.encode() + b"\x1b[201~"
+
+
+def mouse(code, x, y, release=False):
+    return f"\x1b[<{code};{x + 1};{y + 1}{'m' if release else 'M'}".encode()
+
+
+def click(x, y):
+    return mouse(0, x, y) + mouse(0, x, y, release=True)
+
+
+def plain(data):
+    return CSI.sub(b"", OSC.sub(b"", data)).decode(errors="replace")
+
+
+class Session:
+    def __init__(self, argv, directory, cols=80, rows=18, extra_env=None):
+        self.events = []
+        self.rows, self.cols = rows, cols
+        self.start = time.monotonic()
+        rd, wr = os.pipe()
+        self.pid, self.fd = pty.fork()
+        if self.pid == 0:
+            try:
+                os.close(wr)
+                os.read(rd, 1)
+                os.close(rd)
+                os.chdir(directory)
+                env = os.environ.copy()
+                for key in ("DISPLAY", "WAYLAND_DISPLAY", "SSH_TTY", "COLORTERM", "NO_COLOR"):
+                    env.pop(key, None)
+                env.update(TERM="xterm-256color", XDG_CONFIG_HOME=str(directory / "config"),
+                           XDG_STATE_HOME=str(directory / "state"), SSH_CONNECTION="pty-fixture",
+                           LC_ALL="C.UTF-8")
+                if extra_env:
+                    for key, value in extra_env.items():
+                        if value is None:
+                            env.pop(key, None)
+                        else:
+                            env[key] = value
+                os.execvpe(str(argv[0]), list(map(str, argv)), env)
+            except Exception as error:
+                print(error, file=sys.stderr, flush=True)
+                os._exit(127)
+        os.close(rd)
+        self.resize(cols, rows)
+        self.original = termios.tcgetattr(self.fd)
+        self.exited = False
+        os.write(wr, b"1")
+        os.close(wr)
+
+    def resize(self, cols, rows):
+        fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+
+    def read(self, timeout=1.5, quiet=0.045, stop=None):
+        output = bytearray()
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            wait = min(deadline - time.monotonic(), quiet) if output and not stop else deadline - time.monotonic()
+            if wait <= 0 or not select.select([self.fd], [], [], wait)[0]:
+                break
+            try:
+                block = os.read(self.fd, 65536)
+            except OSError as error:
+                if error.errno == errno.EIO:
+                    break
+                raise
+            if not block:
+                break
+            self.events.append((time.monotonic() - self.start, block))
+            output.extend(block)
+            if stop and stop(bytes(output)):
+                break
+        return bytes(output)
+
+    def ready(self):
+        output = self.read(timeout=5, stop=lambda data: b"\x1b[?25h" in data)
+        assert all(code in output for code in (b"\x1b[?1049h", b"\x1b[?2004h", b"\x1b[?25h")), output
+        return output
+
+    def send(self, payload, stop=None):
+        pending = memoryview(payload)
+        while pending:
+            sent = os.write(self.fd, pending)
+            pending = pending[sent:]
+        return self.read(timeout=3, quiet=0.10, stop=stop)
+
+    def assert_file(self, path, expected, output=b""):
+        deadline = time.monotonic() + 4
+        actual = None
+        while time.monotonic() < deadline:
+            if path.exists():
+                actual = path.read_bytes()
+                if actual == expected:
+                    return
+            output += self.read(timeout=0.12)
+        raise AssertionError(f"{path.name}: expected {expected!r}, got {actual!r}; screen updates: {plain(output)!r}")
+
+    def wait(self):
+        output = self.read(timeout=4, quiet=4)
+        deadline = time.monotonic() + 4
+        while time.monotonic() < deadline:
+            pid, status = os.waitpid(self.pid, os.WNOHANG)
+            if pid:
+                self.exited = True
+                return os.waitstatus_to_exitcode(status), output + self.read(timeout=0.15)
+            time.sleep(0.015)
+        raise AssertionError(f"editor stayed open: {plain(output)!r}")
+
+    def close(self):
+        if not self.exited:
+            os.kill(self.pid, signal.SIGKILL)
+            os.waitpid(self.pid, 0)
+            self.exited = True
+        os.close(self.fd)
+
+
+class EditorPTY(unittest.TestCase):
+    def setUp(self):
+        if not BINARY.is_file():
+            self.fail(f"Build the editor first: {BINARY}")
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.work = Path(work.name)
+
+    def start(self, filename="text.txt", data=None, options=(), cols=80, rows=18):
+        path = self.work / filename
+        if data is not None:
+            path.write_bytes(data)
+        session = Session([BINARY, *options, path], self.work, cols, rows)
+        self.addCleanup(session.close)
+        session.ready()
+        return session, path
+
+    def finish(self, session, expected=0):
+        os.write(session.fd, control("q"))
+        code, output = session.wait()
+        self.assertEqual(code, expected, plain(output))
+        self.assertIn(b"\x1b[?1049l", output)
+        self.assertEqual(termios.tcgetattr(session.fd), session.original)
+
+    def test_drag_copy_cut_internal_paste_and_undo(self):
+        session, path = self.start(data=b"alpha beta\ngamma delta\n")
+        session.send(mouse(0, 4, 3) + mouse(32, 9, 3) + mouse(0, 9, 3, release=True))
+        copied = session.send(control("c"))
+        self.assertIn("board", plain(copied))
+        session.send(END + control("v") + control("z") + control("y"))
+        output = session.send(control("s"))
+        session.assert_file(path, b"alpha betaalpha\ngamma delta\n", output)
+        session.send(click(4, 4) * 2)
+        session.send(control("x"))
+        output = session.send(control("s"))
+        session.assert_file(path, b"alpha betaalpha\n delta\n", output)
+        self.finish(session)
+
+    def test_keyboard_unicode_crlf_paste_and_selection_delete(self):
+        session, path = self.start(data="\t界e\u0301 x\r\nlast\r\n".encode(), options=("+1:2",))
+        session.send(SHIFT_RIGHT + "🐈".encode() + SHIFT_RIGHT + b"\x1b[3~")
+        output = session.send(paste("A\nB") + control("s"))
+        session.assert_file(path, "\t🐈A\r\nB x\r\nlast\r\n".encode(), output)
+        output = session.send(control("z") + control("s"))
+        session.assert_file(path, "\t🐈 x\r\nlast\r\n".encode(), output)
+        self.finish(session)
+
+    def test_wrap_hit_resize_and_triple_click(self):
+        session, path = self.start(data=b"hello world yay\nother\n", cols=15, rows=10)
+        output = session.send(click(4, 2) + b"X" + control("s"))
+        session.assert_file(path, b"hello Xworld yay\nother\n", output)
+        session.resize(55, 12)
+        resized = session.read(timeout=4, stop=lambda data: b"\x1b[?25h" in data)
+        self.assertIn(b"\x1b[?25h", resized)
+        session.send(click(5, 3) * 3)
+        output = session.send(paste("replacement\n") + control("s"))
+        session.assert_file(path, b"replacement\nother\n", output)
+        self.finish(session)
+
+    def test_wheel_keeps_cursor_and_word_navigation(self):
+        session, path = self.start(data=b"one two\n" * 22, rows=8)
+        session.send(mouse(65, 6, 2) * 3)
+        output = session.send(b"\x1b[1;5C" + b"X" + control("s"))
+        session.assert_file(path, b"one Xtwo\n" + b"one two\n" * 21, output)
+        self.finish(session)
+
+    def test_find_replace_all_and_go_to_line(self):
+        session, path = self.start(data=b"cat dog\ncat dog\n")
+        session.send(control("f"))
+        session.send(b"dog\r")
+        session.send(b"\x1b", stop=lambda data: b"\x1b[?25h" in data)
+        session.send(b"fox")
+        session.send(F4)
+        session.send(b"cat\towl\t\t\t\r")
+        session.send(b"\x1b", stop=lambda data: b"\x1b[?25h" in data)
+        session.send(control("g") + b"2:1\r")
+        output = session.send(b">" + control("s"))
+        session.assert_file(path, b"owl dog\n>owl fox\n", output)
+        self.finish(session)
+
+    def test_conflict_confirmation_open_and_save_as(self):
+        session, path = self.start(data=b"original\n")
+        session.send(b"edit ")
+        path.write_text("external\n")
+        self.assertIn("File changed on disk", plain(session.send(control("s"))))
+        self.assertEqual(path.read_text(), "external\n")
+        self.assertIn("Save unsaved changes?", plain(session.send(control("q"))))
+        session.send(b"\x1b", stop=lambda data: b"\x1b[?25h" in data)
+        copy = self.work / "copy.txt"
+        session.send(F10)
+        session.send(DOWN * 3 + b"\r")
+        output = session.send(paste(str(copy)) + b"\r")
+        session.assert_file(copy, b"edit original\n", output)
+        self.assertEqual(path.read_text(), "external\n")
+        fresh = self.work / "fresh.txt"
+        session.send(control("o"))
+        session.send(paste(str(fresh)) + b"\r")
+        output = session.send(b"hello" + control("s"))
+        session.assert_file(fresh, b"hello", output)
+        self.finish(session)
+
+    def test_read_only_and_mouse_toggle(self):
+        path = self.work / "locked.txt"
+        path.write_text("protected")
+        path.chmod(0o444)
+        session = Session([BINARY, path], self.work)
+        self.addCleanup(session.close)
+        self.assertIn("Read-only", plain(session.ready()))
+        self.assertIn("Read-only", plain(session.send(b"X")))
+        self.assertIn(b"\x1b[?1006l", session.send(b"\x1bOQ"))
+        self.assertIn(b"\x1b[?1006h", session.send(b"\x1bOQ"))
+        self.assertEqual(path.read_text(), "protected")
+        self.finish(session)
+
+    @unittest.skipIf(os.geteuid() == 0, "root can bypass directory write permissions")
+    def test_unwritable_parent_leaves_draft_and_original_intact(self):
+        directory = self.work / "protected"
+        directory.mkdir()
+        path = directory / "file.txt"
+        path.write_text("original")
+        directory.chmod(0o500)
+        self.addCleanup(directory.chmod, 0o700)
+        session = Session([BINARY, path], self.work)
+        self.addCleanup(session.close)
+        session.ready()
+        session.send(b"edit ")
+        response = session.send(control("s"))
+        self.assertIn("Permission denied", plain(response))
+        self.assertEqual(path.read_text(), "original")
+        session.send(control("q"))
+        session.send(b"\t\r")
+        code, output = session.wait()
+        self.assertEqual(code, 0, plain(output))
+
+    def test_signal_restores_terminal_and_recovers_dirty_text(self):
+        session, path = self.start(data=b"original")
+        session.send(b"draft ")
+        os.kill(session.pid, signal.SIGTERM)
+        code, output = session.wait()
+        self.assertEqual(code, 1, plain(output))
+        self.assertIn("Recovered", plain(output))
+        self.assertIn(b"\x1b[?1049l", output)
+        self.assertEqual(termios.tcgetattr(session.fd), session.original)
+        drafts = list((self.work / "state").glob("*/recovery/draft-*.txt"))
+        self.assertEqual(len(drafts), 1)
+        self.assertEqual(drafts[0].read_bytes(), b"draft original")
+        self.assertEqual(drafts[0].stat().st_mode & 0o777, 0o600)
+        self.assertEqual(path.read_bytes(), b"original")
+
+    def test_osc52_reports_request_and_internal_copy_stays_available(self):
+        name = subprocess.check_output([BINARY, "--version"], text=True).split()[0]
+        config = self.work / "config" / name
+        config.mkdir(parents=True)
+        (config / "config.toml").write_text("osc52 = true\n")
+        session, path = self.start(data=b"hello\nworld")
+        data = session.send(control("a") + control("c"))
+        self.assertIn(b"\x1b]52;c;aGVsbG8Kd29ybGQ=\x07", data)
+        self.assertIn("terminal copy requested", plain(data))
+        output = session.send(END + control("v") + control("s"))
+        session.assert_file(path, b"hello\nworldhello\nworld", output)
+        self.finish(session)
+
+
+def record(destination):
+    with tempfile.TemporaryDirectory() as work:
+        work = Path(work)
+        path = work / "service.toml"
+        path.write_text(
+            "# Relay service\n\n[server]\nlisten = \"127.0.0.1:8080\"\nworkers = 4\n\n"
+            "[logging]\nlevel = \"info\"\nformat = \"compact\"\n\n"
+            "[timeouts]\nconnect_ms = 250\nrequest_ms = 1500\n"
+        )
+        session = Session([BINARY, path], work, cols=78, rows=19, extra_env={"COLORTERM": "truecolor"})
+        try:
+            session.ready()
+            time.sleep(1.0)
+            session.send(mouse(0, 12, 6) + mouse(32, 28, 6) + mouse(0, 28, 6, release=True))
+            time.sleep(0.9)
+            session.send(control("f") + paste("workers"))
+            time.sleep(1.0)
+            session.send(b"\x1b")
+            session.send(control("g") + b"5:12\r")
+            session.send(b"\x7f6")
+            time.sleep(0.8)
+            session.send(control("s"))
+            time.sleep(0.9)
+            session.send(control("q"))
+            session.wait()
+            assert "workers = 6" in path.read_text(), path.read_text()
+        finally:
+            session.close()
+        header = {"version": 2, "width": 78, "height": 19, "title": "Ferlie editing service.toml",
+                  "env": {"TERM": "xterm-256color"}}
+        with open(destination, "w", encoding="utf-8") as file:
+            file.write(json.dumps(header) + "\n")
+            decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+            for timestamp, block in session.events:
+                text = decoder.decode(block)
+                if text:
+                    file.write(json.dumps([round(timestamp, 4), "o", text], ensure_ascii=False) + "\n")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "--record":
+        record(sys.argv[2])
+    else:
+        unittest.main(verbosity=2)

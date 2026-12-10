@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""Test the installer with release assets and a deterministic HTTPS responder."""
+import hashlib
+import os
+from pathlib import Path
+import platform
+import subprocess
+import sys
+import tempfile
+import unittest
+
+BINARY = Path(sys.argv.pop(1) if len(sys.argv) > 1 else "target/debug/ferlie").resolve()
+SCRIPT = Path(__file__).resolve().parents[1] / "install.sh"
+
+
+class Installer(unittest.TestCase):
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.work = Path(work.name)
+        self.bin_dir = self.work / "user binaries"
+        tools = self.work / "tools"
+        tools.mkdir()
+        self.data = self.work / "release"
+        self.data.mkdir()
+        platform_os = {"Linux": "linux", "Darwin": "macos"}[platform.system()]
+        arch = {"x86_64": "x86_64", "arm64": "arm64", "aarch64": "arm64"}[platform.machine()]
+        self.asset = f"{platform_os}-{arch}"
+        self.name = subprocess.check_output([BINARY, "--version"], text=True).split()[0]
+        responder = tools / "curl"
+        responder.write_text("""#!/bin/sh
+set -eu
+while [ "$#" -gt 2 ]; do shift; done
+case "$2" in
+    https://github.com/demo/ferlie/releases/*) ;;
+    *) exit 27 ;;
+esac
+cp "$FIXTURES/${2##*/}" "$1"
+""")
+        responder.chmod(0o755)
+        self.env = os.environ | {"PATH": f"{tools}:{os.environ['PATH']}", "FIXTURES": str(self.data)}
+        self.deposit(BINARY.read_bytes())
+
+    def deposit(self, data):
+        (self.data / self.asset).write_bytes(data)
+        digest = hashlib.sha256(data).hexdigest()
+        (self.data / (self.asset + ".sha256")).write_text(f"{digest}  {self.asset}\n")
+
+    def run_installer(self, *args, expected=0):
+        result = subprocess.run(
+            ["sh", SCRIPT, "--bin-dir", self.bin_dir, *args],
+            env=self.env, capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+        return result.stdout + result.stderr
+
+    def test_install_upgrade_and_uninstall(self):
+        self.assertIn("export PATH=", self.run_installer("--repo", "demo/ferlie"))
+        installation = self.bin_dir / self.name
+        self.assertEqual(installation.read_bytes(), BINARY.read_bytes())
+        self.assertIn(self.name + " ", subprocess.check_output([installation, "--version"], text=True))
+        self.deposit(b"#!/bin/sh\nprintf 'ferlie newer\\n'\n")
+        self.run_installer("--repo", "demo/ferlie", "--version", "v0.2.0")
+        self.assertEqual(subprocess.check_output([installation], text=True), "ferlie newer\n")
+        self.run_installer("--uninstall")
+        self.assertFalse(installation.exists())
+        self.assertEqual(list(self.bin_dir.iterdir()), [])
+        self.assertIn("already absent", self.run_installer("--uninstall"))
+
+    def test_checksum_failure_leaves_previous_binary_in_place(self):
+        self.run_installer("--repo", "demo/ferlie")
+        (self.data / self.asset).write_bytes(b"tampered")
+        self.assertIn("Checksum mismatch", self.run_installer("--repo", "demo/ferlie", expected=1))
+        self.assertEqual((self.bin_dir / self.name).read_bytes(), BINARY.read_bytes())
+        self.assertEqual(len(list(self.bin_dir.iterdir())), 1)
+
+    def test_unsupported_platform_and_symlink_are_safe(self):
+        uname = self.work / "tools" / "uname"
+        uname.write_text("#!/bin/sh\nprintf 'Plan9\\n'\n")
+        uname.chmod(0o755)
+        self.assertIn("Unsupported OS", self.run_installer("--repo", "demo/ferlie", expected=1))
+        self.bin_dir.mkdir()
+        (self.bin_dir / self.name).symlink_to(BINARY)
+        self.assertIn("Expected a regular file", self.run_installer("--uninstall", expected=1))
+        self.assertTrue(BINARY.is_file())
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

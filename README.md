@@ -1,0 +1,66 @@
+# Ferlie
+
+A small, mouse-friendly terminal editor for Linux and macOS. Open a file, click where you want to edit, and use the same selection, copy, and undo shortcuts you already know. It runs in a local terminal or an SSH session.
+
+![Ferlie editing a service configuration in xterm](docs/editor.png)
+
+[Watch a real editing session](docs/editor.cast) · [Keyboard and terminal guide](docs/compatibility.md) · [Configuration](docs/configuration.md)
+
+```sh
+ferlie
+ferlie /etc/nginx/nginx.conf
+ferlie +24:8 server.toml
+ferlie first.txt second.txt
+```
+
+Open a new path and press **Ctrl+S** to create the file. **File → Save as** writes a copy to a new path. Click **File**, **Edit**, or **View** for actions, or press **F10** and use the arrow keys to navigate the menus.
+
+## Install
+
+After the first public release, substitute the actual GitHub owner and repository in both places.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/OWNER/REPOSITORY/main/install.sh | sh -s -- --repo OWNER/REPOSITORY
+```
+
+To inspect the installer and pin a version, download it from the version tag.
+
+```sh
+curl -fsSLo install.sh https://raw.githubusercontent.com/OWNER/REPOSITORY/v0.1.0/install.sh
+less install.sh
+sh install.sh --repo OWNER/REPOSITORY --version v0.1.0
+```
+
+The installer selects a Linux or macOS binary for x86_64 or ARM64, verifies its SHA-256 checksum, and installs it to `$XDG_BIN_HOME` or `~/.local/bin`. Pass `--bin-dir /your/bin` to choose another directory. To upgrade, rerun the installer. To uninstall, run `sh install.sh --uninstall` with the same `--bin-dir` if you supplied one. Config and recovery files stay in your user directories.
+
+## Everyday editing
+
+| Action | Shortcut |
+| --- | --- |
+| Save / quit / open | Ctrl+S / Ctrl+Q / Ctrl+O |
+| Select all / extend selection | Ctrl+A / Shift+Arrow |
+| Copy / cut / paste | Ctrl+C / Ctrl+X / Ctrl+V |
+| Undo / redo | Ctrl+Z / Ctrl+Y |
+| Find / find and replace / go to line | Ctrl+F / Ctrl+H or F4 / Ctrl+G |
+| Word movement / line edges | Ctrl+Left or Right / Home or End |
+| Help / temporarily disable mouse capture | F1 / F2 |
+
+Click to place the caret. Drag to select. Double-click selects a word and triple-click selects a logical line. Use your terminal’s native Paste command for local clipboard text during SSH sessions. The editor reports which clipboard it used for copy and paste.
+
+Ferlie supports UTF-8, LF and CRLF, configurable tabs and wrapping, syntax highlighting, and tabs for multiple files. In-place saves use a same-directory atomic replacement after checking for external edits. If the file changed on disk, use **Save as** to keep your draft in a separate file.
+
+## Development
+
+```sh
+cargo build --locked
+cargo run --locked -- +2:1 README.md
+cargo test --locked
+python3 tests/pty_editor.py target/debug/ferlie
+python3 tests/installer.py target/debug/ferlie
+```
+
+Python is used by the development test harness. The application is a standalone native executable.
+
+[Architecture and file safety](docs/architecture.md) · [Verification](docs/verification.md) · [Release guide](docs/releasing.md) · [Changelog](CHANGELOG.md)
+
+MIT licensed. The name **Ferlie** comes from the Scots word for a wonder or marvel. [Name and availability checks](docs/naming.md)

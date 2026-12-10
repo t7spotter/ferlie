@@ -1,0 +1,35 @@
+# Architecture and file safety
+
+## Stack
+
+Rust provides a native executable with predictable memory use and no language runtime to install. Crossterm handles terminal state and decodes input. Ratatui draws a cell-buffer diff, which keeps changes local on screen over SSH. Ropey supplies a UTF-8 rope with indexed lines, efficient local mutation, and shared snapshots. Syntect supplies bundled language definitions with a Rust regex engine.
+
+Go can also produce a single binary. The Rust combination supplies the rope snapshots and Unicode terminal stack directly. C with ncurses offers a compact toolchain, with more application code required to safely implement editing history, Unicode segmentation, and portable file handling. A direct ANSI renderer would reduce dependencies at the cost of maintaining both terminal protocol and screen diff logic.
+
+## Modules
+
+| Module | Responsibility |
+| --- | --- |
+| `document` | Shared rope snapshots, caret and selection indexes, edit grouping and history |
+| `layout` | Unicode graphemes, row wrapping, expanded tabs, and cell hit testing |
+| `app`, `ui` | Actions, tabs and dialogs, and responsive screen rendering |
+| `disk` | UTF-8 validation, file identity, atomic replacement, permissions, and recovery |
+| `terminal`, `clipboard` | Raw input and terminal restoration, native and internal clipboard, OSC 52 |
+| `search`, `syntax`, `config` | Literal search, visible syntax spans, and TOML preferences |
+
+Selection uses half-open ranges of Unicode scalar indexes. Movement and display resolve grapheme boundaries. The same row layout maps caret positions and mouse cells. Scrolling moves the viewport independently of the caret. Undo snapshots share unchanged rope nodes and are bounded by count and affected text size. One large edit remains undoable even if it exceeds the normal history budget.
+
+Search is case-sensitive and literal with wrapping in both directions. Replace All is one undo operation. The editor keeps up to 128 MiB of UTF-8 per document. Opening reads the file into memory once. Search holds a separate UTF-8 snapshot while its dialog is open. Logical lines above 1 MiB use horizontal scrolling. Syntax uses bounded look-back after jumping far into a document and skips unusually long lines. A multiline construct beginning outside that context may use incomplete highlighting. Matching brackets are a bounded textual check.
+
+## Saving
+
+- A clean save leaves an existing file alone. The BOM, mixed line endings, and final newline round-trip without normalization.
+- Edited saves use a private temporary file in the same directory. The editor writes and synchronizes it, preserves mode and ownership, and attempts to preserve extended attributes and ACLs. If metadata cannot be copied, it abandons the replacement and keeps the draft intact.
+- A file stamp includes device, inode, size, and change and modification times. The editor rechecks the resolved target and stamp immediately before replacement. New files use a no-clobber commit and default to user-only access. Save As requires a new path.
+- Symbolic links remain links. The editor saves to their resolved targets and checks for retargeting. Existing hard-linked files are opened read-only because atomic replacement would break the link relationship. Special files, invalid UTF-8, and files with binary control bytes are rejected.
+- The replacement publishes a complete file. Readers with a descriptor for the original inode can still see the original data. The check and the replacement are two filesystem calls, so a non-cooperating writer can still race the final check. Network filesystems may provide different cache and durability semantics.
+- Catchable termination signals and recoverable editor errors restore the terminal and attempt to write a private draft per dirty tab. SIGKILL and machine failure can interrupt the process before cleanup. If a surviving terminal stays in raw mode, run `reset` from its shell.
+
+## Product identity
+
+The title bar displays **Ferlie**. Cargo defines the `ferlie` command used in command-line help, configuration paths, and recovery paths. The installer uses the same command name. The release workflow discovers the executable through Cargo metadata and uses platform-only asset names.

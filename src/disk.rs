@@ -1,0 +1,414 @@
+use crate::{
+    config,
+    document::{binary_control, Document, MAX_TEXT_BYTES},
+};
+use ropey::Rope;
+use std::{
+    fs::{self, File, Metadata, OpenOptions},
+    io::{self, BufWriter, Read, Write},
+    os::{
+        fd::AsRawFd,
+        unix::ffi::OsStrExt,
+        unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
+    },
+    path::{Path, PathBuf},
+};
+use tempfile::NamedTempFile;
+
+const MAX_FILE_BYTES: u64 = MAX_TEXT_BYTES as u64;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Stamp {
+    dev: u64,
+    inode: u64,
+    size: u64,
+    modified: (i64, i64),
+    changed: (i64, i64),
+}
+
+impl From<&Metadata> for Stamp {
+    fn from(meta: &Metadata) -> Self {
+        Self {
+            dev: meta.dev(),
+            inode: meta.ino(),
+            size: meta.len(),
+            modified: (meta.mtime(), meta.mtime_nsec()),
+            changed: (meta.ctime(), meta.ctime_nsec()),
+        }
+    }
+}
+
+pub struct Location {
+    pub display: PathBuf,
+    target: PathBuf,
+    original: Option<Stamp>,
+    pub read_only: bool,
+}
+
+impl Location {
+    fn resolve(path: &Path) -> io::Result<Self> {
+        let display = absolute(path)?;
+        match fs::canonicalize(&display) {
+            Ok(target) => {
+                let meta = fs::symlink_metadata(&target)?;
+                ensure_regular(&meta)?;
+                let read_only = meta.mode() & 0o222 == 0
+                    || meta.nlink() > 1
+                    || open_regular(&target, true).is_err();
+                Ok(Self {
+                    display,
+                    target,
+                    original: Some(Stamp::from(&meta)),
+                    read_only,
+                })
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                if fs::symlink_metadata(&display).is_ok() {
+                    return Err(io::Error::other("The path is a broken symbolic link."));
+                }
+                if display.as_os_str().as_bytes().ends_with(b"/") {
+                    return Err(io::Error::other(
+                        "Enter a file path without a trailing slash.",
+                    ));
+                }
+                let name = display
+                    .file_name()
+                    .ok_or_else(|| io::Error::other("Enter a filename."))?;
+                let parent = fs::canonicalize(parent(&display))?;
+                Ok(Self {
+                    target: parent.join(name),
+                    display,
+                    original: None,
+                    read_only: false,
+                })
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    pub fn same_target(&self, other: &Self) -> bool {
+        self.target == other.target
+    }
+
+    fn validate(&self) -> io::Result<Option<Metadata>> {
+        let resolved = Self::resolve(&self.display).map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!("Cannot verify the original file · {error}"),
+            )
+        })?;
+        if self.target != resolved.target || self.original != resolved.original {
+            return Err(io::Error::other(
+                "File changed on disk. Save As to a new path.",
+            ));
+        }
+        if resolved.read_only {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "File is read-only or has multiple hard links. Save As to a new path.",
+            ));
+        }
+        if self.original.is_some() {
+            let meta = fs::symlink_metadata(&self.target)?;
+            ensure_regular(&meta)?;
+            if self.original != Some(Stamp::from(&meta)) {
+                return Err(io::Error::other(
+                    "File changed on disk. Save As to a new path.",
+                ));
+            }
+            return Ok(Some(meta));
+        }
+        Ok(None)
+    }
+}
+
+fn absolute(path: &Path) -> io::Result<PathBuf> {
+    if path.as_os_str().is_empty() {
+        return Err(io::Error::other("Enter a filename."));
+    }
+    if path.is_absolute() {
+        Ok(path.to_owned())
+    } else {
+        Ok(std::env::current_dir()?.join(path))
+    }
+}
+
+fn parent(path: &Path) -> &Path {
+    path.parent().unwrap_or_else(|| Path::new("/"))
+}
+
+fn ensure_regular(meta: &Metadata) -> io::Result<()> {
+    if meta.is_file() {
+        Ok(())
+    } else {
+        Err(io::Error::other("Only regular text files can be opened."))
+    }
+}
+
+fn open_regular(path: &Path, write: bool) -> io::Result<File> {
+    let file = OpenOptions::new()
+        .read(true)
+        .write(write)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .open(path)?;
+    ensure_regular(&file.metadata()?)?;
+    Ok(file)
+}
+
+pub fn open(path: &Path) -> io::Result<(Document, Location)> {
+    let location = Location::resolve(path)?;
+    let Some(stamp) = location.original else {
+        return Ok((Document::new(Rope::new(), false, false), location));
+    };
+    let file = open_regular(&location.target, false)?;
+    let mut bytes = Vec::new();
+    if stamp.size > MAX_FILE_BYTES {
+        return Err(io::Error::other("File exceeds the 128 MiB editing limit."));
+    }
+    (&file).take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_FILE_BYTES {
+        return Err(io::Error::other("File exceeds the 128 MiB editing limit."));
+    }
+    if stamp != Stamp::from(&file.metadata()?)
+        || stamp != Stamp::from(&fs::symlink_metadata(&location.target)?)
+    {
+        return Err(io::Error::other(
+            "File changed while opening. Try opening it again.",
+        ));
+    }
+    let text = std::str::from_utf8(&bytes).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Unsupported encoding or binary file. Expected UTF-8.",
+        )
+    })?;
+    if bytes.iter().copied().any(binary_control) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "File contains binary control bytes.",
+        ));
+    }
+    let (bom, text) = match text.strip_prefix('\u{feff}') {
+        Some(text) => (true, text),
+        None => (false, text),
+    };
+    let crlf = text
+        .as_bytes()
+        .iter()
+        .position(|&b| b == b'\n')
+        .is_some_and(|at| at > 0 && text.as_bytes()[at - 1] == b'\r');
+    Ok((Document::new(Rope::from_str(text), crlf, bom), location))
+}
+
+pub fn new_location(path: &Path) -> io::Result<Location> {
+    let location = Location::resolve(path)?;
+    if location.original.is_some() {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "That file exists. Choose a new path.",
+        ));
+    }
+    Ok(location)
+}
+
+fn write_document(output: impl Write, doc: &Document) -> io::Result<()> {
+    let mut output = BufWriter::with_capacity(64 * 1024, output);
+    if doc.bom {
+        output.write_all(&[0xEF, 0xBB, 0xBF])?;
+    }
+    for chunk in doc.text().chunks() {
+        output.write_all(chunk.as_bytes())?;
+    }
+    output.flush()
+}
+
+pub enum Save {
+    Unchanged,
+    Written { warning: Option<String> },
+}
+
+pub fn save(doc: &mut Document, location: &mut Location) -> io::Result<Save> {
+    if location.original.is_some() && !doc.dirty() {
+        return Ok(Save::Unchanged);
+    }
+    let metadata = location.validate()?;
+    let directory = File::open(parent(&location.target))?;
+    let mut temp = NamedTempFile::new_in(parent(&location.target))?;
+    write_document(&mut temp, doc)?;
+    if let Some(meta) = metadata {
+        let source = open_regular(&location.target, false)?;
+        copy_metadata(&source, temp.as_file(), &meta)?;
+    }
+    temp.as_file().sync_all()?;
+    location.validate()?;
+    let file = if location.original.is_some() {
+        temp.persist(&location.target)?
+    } else {
+        temp.persist_noclobber(&location.target)?
+    };
+    let mut warning = None;
+    match file.metadata() {
+        Ok(meta) => location.original = Some(Stamp::from(&meta)),
+        Err(error) => warning = Some(format!("Saved · could not verify new metadata: {error}")),
+    }
+    if let Err(error) = directory.sync_all() {
+        warning = Some(format!(
+            "Saved · could not synchronize the directory: {error}"
+        ));
+    }
+    doc.mark_saved();
+    Ok(Save::Written { warning })
+}
+
+fn copy_metadata(source: &File, destination: &File, source_meta: &Metadata) -> io::Result<()> {
+    let meta = destination.metadata()?;
+    if (meta.uid(), meta.gid()) != (source_meta.uid(), source_meta.gid()) {
+        // The descriptors remain open throughout the operation.
+        if unsafe {
+            libc::fchown(
+                destination.as_raw_fd(),
+                source_meta.uid(),
+                source_meta.gid(),
+            )
+        } != 0
+        {
+            return Err(io::Error::other(format!(
+                "Cannot preserve file ownership. {}. Save As to a new path.",
+                io::Error::last_os_error()
+            )));
+        }
+    }
+    destination.set_permissions(fs::Permissions::from_mode(source_meta.mode() & 0o7777))?;
+    copy_attributes(source, destination)?;
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn copy_attributes(source: &File, destination: &File) -> io::Result<()> {
+    use xattr::FileExt;
+    for name in source.list_xattr()? {
+        let value = source
+            .get_xattr(&name)?
+            .ok_or_else(|| io::Error::other("File attributes changed during save."))?;
+        destination.set_xattr(&name, &value)?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn copy_attributes(source: &File, destination: &File) -> io::Result<()> {
+    // fcopyfile operates on the opened files and preserves ACLs and extended attributes.
+    let result = unsafe {
+        libc::fcopyfile(
+            source.as_raw_fd(),
+            destination.as_raw_fd(),
+            std::ptr::null_mut(),
+            libc::COPYFILE_ACL | libc::COPYFILE_XATTR,
+        )
+    };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+pub fn recover(doc: &Document) -> io::Result<PathBuf> {
+    let directory = config::recovery_dir()
+        .ok_or_else(|| io::Error::other("No recovery directory is configured."))?;
+    fs::create_dir_all(&directory)?;
+    let mut temp = tempfile::Builder::new()
+        .prefix("draft-")
+        .suffix(".txt")
+        .tempfile_in(directory)?;
+    write_document(&mut temp, doc)?;
+    temp.as_file().sync_all()?;
+    let (_, path) = temp.keep()?;
+    File::open(parent(&path))?.sync_all()?;
+    Ok(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::document::Edit;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn unchanged_save_preserves_identity_and_edited_save_preserves_link_and_format() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("actual");
+        let alias = directory.path().join("alias");
+        fs::write(&path, b"\xef\xbb\xbfalpha\r\nbeta\n").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+        symlink("actual", &alias).unwrap();
+        let (mut doc, mut location) = open(&alias).unwrap();
+        let metadata = fs::metadata(&path).unwrap();
+        assert!(matches!(
+            save(&mut doc, &mut location).unwrap(),
+            Save::Unchanged
+        ));
+        assert_eq!(fs::metadata(&path).unwrap().ino(), metadata.ino());
+        doc.insert("X", Edit::Atomic);
+        save(&mut doc, &mut location).unwrap();
+        assert!(fs::symlink_metadata(&alias).unwrap().is_symlink());
+        assert_eq!(fs::read(&path).unwrap(), b"\xef\xbb\xbfXalpha\r\nbeta\n");
+        assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o640);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_extended_attributes_survive_replacement() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("file");
+        fs::write(&path, "text").unwrap();
+        if let Err(error) = xattr::set(&path, "user.ferlie-test", b"preserve me") {
+            assert_eq!(error.raw_os_error(), Some(libc::ENOTSUP));
+            return;
+        }
+        let (mut doc, mut location) = open(&path).unwrap();
+        doc.insert("X", Edit::Atomic);
+        save(&mut doc, &mut location).unwrap();
+        assert_eq!(
+            xattr::get(&path, "user.ferlie-test").unwrap().as_deref(),
+            Some(b"preserve me".as_slice())
+        );
+    }
+
+    #[test]
+    fn competing_writers_do_not_destroy_either_version() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("file");
+        let (mut doc, mut location) = open(&path).unwrap();
+        doc.insert("first", Edit::Atomic);
+        fs::write(&path, "second").unwrap();
+        assert!(save(&mut doc, &mut location).is_err());
+        assert!(doc.dirty());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "second");
+        let (mut doc, mut location) = open(&path).unwrap();
+        doc.insert("first", Edit::Atomic);
+        fs::write(&path, "third").unwrap();
+        assert!(save(&mut doc, &mut location).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "third");
+    }
+
+    #[test]
+    fn rejects_binary_and_handles_read_only_and_hard_links() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("file");
+        fs::write(&path, b"a\0\xff").unwrap();
+        assert!(open(&path).is_err());
+        fs::write(&path, "text").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o440)).unwrap();
+        let (mut doc, mut location) = open(&path).unwrap();
+        assert!(location.read_only);
+        doc.insert("new", Edit::Atomic);
+        assert_eq!(
+            save(&mut doc, &mut location).err().unwrap().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+        fs::hard_link(&path, directory.path().join("link")).unwrap();
+        assert!(open(&path).unwrap().1.read_only);
+    }
+}
