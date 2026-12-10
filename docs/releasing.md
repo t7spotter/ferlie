@@ -19,15 +19,14 @@ git push origin v0.1.0
 
 The tag workflow repeats checks, builds and exercises each release target, and publishes Linux and macOS binaries for x86_64 and ARM64 plus SHA-256 checksums. Linux uses statically linked musl targets. macOS uses the platform libraries and ships unsigned executable files. Checks are read-only. Only the publish job has write access to release contents.
 
-For the first published tag, test the installer from a fresh user environment.
+For the official Ferlie repository, test the installer from a fresh user environment after the release is available.
 
 ```sh
-curl -fsSLo install.sh https://raw.githubusercontent.com/OWNER/REPOSITORY/v0.1.0/install.sh
-sh install.sh --repo OWNER/REPOSITORY --version v0.1.0
+curl -fsSL https://raw.githubusercontent.com/t7spotter/ferlie/main/install.sh | sh
 "${XDG_BIN_HOME:-$HOME/.local/bin}/ferlie" --version
-sh install.sh --uninstall
+curl -fsSL https://raw.githubusercontent.com/t7spotter/ferlie/main/install.sh | sh -s -- --uninstall
 ```
 
-The checksums detect corrupt or mismatched downloads. They come from the same GitHub release as the binaries. Pin a reviewed release tag when reproducibility matters.
+For a fork, run `sh install.sh --repo OWNER/REPOSITORY` from its checkout. The installer uses the checksums published with the binaries to detect corrupt or mismatched downloads. Use `--version TAG` to pin a reviewed release.
 
 For future releases, update the crate version and changelog, refresh the lockfile, run the checks, and push a matching annotated tag. To rerun a failed build, rerun the GitHub Actions workflow for that tag.

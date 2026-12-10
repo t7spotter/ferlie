@@ -32,6 +32,7 @@ class Installer(unittest.TestCase):
 set -eu
 while [ "$#" -gt 2 ]; do shift; done
 case "$2" in
+    https://raw.githubusercontent.com/t7spotter/ferlie/main/install.sh) exec cat "$FIXTURE_INSTALLER" ;;
     https://github.com/demo/ferlie/releases/*|https://github.com/t7spotter/ferlie/releases/latest/download/*) ;;
     *) exit 27 ;;
 esac
@@ -42,14 +43,15 @@ fi
 """)
         responder.chmod(0o755)
         self.env = os.environ | {"PATH": f"{tools}:{os.environ['PATH']}", "FIXTURES": str(self.data),
-                                 "FIXTURE_ASSET": self.asset}
+                                 "FIXTURE_ASSET": self.asset, "FIXTURE_INSTALLER": str(SCRIPT)}
         self.env.pop("REPLACE_INSTALLATION", None)
         self.deposit(BINARY.read_bytes())
 
-    def deposit(self, data):
-        (self.data / self.asset).write_bytes(data)
+    def deposit(self, data, asset=None):
+        asset = asset or self.asset
+        (self.data / asset).write_bytes(data)
         digest = hashlib.sha256(data).hexdigest()
-        (self.data / (self.asset + ".sha256")).write_text(f"{digest}  {self.asset}\n")
+        (self.data / (asset + ".sha256")).write_text(f"{digest}  {asset}\n")
 
     def run_installer(self, *args, expected=0):
         result = subprocess.run(
@@ -67,9 +69,43 @@ fi
         self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
         return result.stdout + result.stderr
 
+    def test_simplified_and_legacy_install_commands_on_supported_platforms(self):
+        uname = self.work / "tools" / "uname"
+        uname.write_text("""#!/bin/sh
+case "$1" in
+    -s) printf '%s\\n' "$FIXTURE_OS" ;;
+    -m) printf '%s\\n' "$FIXTURE_ARCH" ;;
+    *) exit 1 ;;
+esac
+""")
+        uname.chmod(0o755)
+        pipeline = 'curl -fsSL https://raw.githubusercontent.com/t7spotter/ferlie/main/install.sh | sh "$@"'
+        invocations = [("simplified", []), ("legacy", ["-s", "--", "--repo", "t7spotter/ferlie"])]
+        for system, arch, asset in (
+            ("Linux", "x86_64", "linux-x86_64"),
+            ("Linux", "aarch64", "linux-arm64"),
+            ("Darwin", "x86_64", "macos-x86_64"),
+            ("Darwin", "arm64", "macos-arm64"),
+        ):
+            payload = f"#!/bin/sh\nprintf 'ferlie {asset}\\n'\n".encode()
+            self.deposit(payload, asset)
+            for label, args in invocations:
+                with self.subTest(asset=asset, command=label):
+                    destination = self.work / f"{asset}-{label}"
+                    env = self.env | {"XDG_BIN_HOME": str(destination), "FIXTURE_OS": system, "FIXTURE_ARCH": arch}
+                    result = subprocess.run(["sh", "-c", pipeline, "install", *args],
+                                            env=env, capture_output=True, text=True)
+                    output = result.stdout + result.stderr
+                    self.assertEqual(result.returncode, 0, output)
+                    self.assertIn(f"Using t7spotter/ferlie release latest for {asset}", output)
+                    installed = destination / self.name
+                    self.assertEqual(installed.read_bytes(), payload)
+                    self.assertEqual(subprocess.check_output([installed], text=True), f"ferlie {asset}\n")
+
     def test_install_upgrade_and_uninstall(self):
         output = self.run_installer("--repo", "demo/ferlie")
         for message in (
+            f"Using demo/ferlie release latest for {self.asset}",
             f"Downloading {self.asset}.sha256...",
             f"Downloading {self.asset}...",
             "Verifying SHA-256 checksum...",

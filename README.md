@@ -13,18 +13,18 @@ A small, mouse-friendly terminal editor for Linux and macOS. Open a file, click 
 Install the latest release on Linux or macOS. [GitHub Releases](https://github.com/t7spotter/ferlie/releases)
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/t7spotter/ferlie/main/install.sh | sh -s -- --repo t7spotter/ferlie
+curl -fsSL https://raw.githubusercontent.com/t7spotter/ferlie/main/install.sh | sh
 ```
 
-To inspect the installer and pin a version, use its release tag in both commands, as shown here for `v0.1.0`.
+To inspect the installer and pin a release, download the script and pass the version you want.
 
 ```sh
-curl -fsSLo install.sh https://raw.githubusercontent.com/t7spotter/ferlie/v0.1.0/install.sh
+curl -fsSLo install.sh https://raw.githubusercontent.com/t7spotter/ferlie/main/install.sh
 less install.sh
-sh install.sh --repo t7spotter/ferlie --version v0.1.0
+sh install.sh --version v0.3.0
 ```
 
-The installer selects an x86_64 or ARM64 binary, verifies its SHA-256 checksum, and installs it to `$XDG_BIN_HOME` or `~/.local/bin`. Pass `--bin-dir /your/bin` to choose another directory.
+The installer selects an x86_64 or ARM64 binary, verifies its SHA-256 checksum, and installs it to `$XDG_BIN_HOME` or `~/.local/bin`. Pass `--bin-dir /your/bin` to choose another directory. Pass `--repo OWNER/REPO` to use a fork or another release repository.
 
 ### Update or uninstall
 

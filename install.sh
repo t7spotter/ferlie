@@ -2,7 +2,8 @@
 set -eu
 
 command_name=ferlie
-repository=
+default_repository=t7spotter/ferlie
+repository=$default_repository
 version=latest
 bin_dir=
 uninstall=no
@@ -10,9 +11,10 @@ expected_installation=
 
 usage() {
     cat <<USAGE
-Usage: sh install.sh --repo OWNER/REPO [--version v0.1.0] [--bin-dir DIR]
+Usage: sh install.sh [--repo OWNER/REPO] [--version v0.1.0] [--bin-dir DIR]
        sh install.sh --uninstall [--bin-dir DIR]
 Installs or upgrades $command_name in a user-local directory.
+Release downloads default to $default_repository.
 The default is \$XDG_BIN_HOME when set, otherwise \$HOME/.local/bin.
 USAGE
 }
