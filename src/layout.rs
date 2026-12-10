@@ -4,6 +4,9 @@ use unicode_linebreak::linebreaks;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
+mod minimap;
+pub use minimap::{Minimap, MINIMAP_COLUMNS};
+
 const MAX_WRAP_BYTES: usize = 1024 * 1024;
 pub const MASCOT_HEADER_ROWS: usize = 3;
 
@@ -22,6 +25,7 @@ pub struct Geometry {
     pub header: usize,
     pub top: usize,
     scrollbar: bool,
+    minimap: usize,
 }
 
 impl Geometry {
@@ -53,20 +57,40 @@ impl Geometry {
             top,
             rows: height.saturating_sub(top + 1),
             scrollbar: false,
+            minimap: 0,
         }
     }
     pub fn text_width(self) -> usize {
         self.width
-            .saturating_sub(self.gutter + usize::from(self.scrollbar))
+            .saturating_sub(self.gutter + self.minimap + self.scrollbar_width())
             .max(1)
     }
 
-    pub fn scrollbar_column(self) -> Option<usize> {
-        self.scrollbar.then(|| self.width - 1)
+    fn scrollbar_width(self) -> usize {
+        if self.scrollbar {
+            self.width
+                .saturating_sub(self.gutter + self.minimap + 2)
+                .min(2)
+        } else {
+            0
+        }
+    }
+
+    pub fn scrollbar_columns(self) -> Range<usize> {
+        self.width - self.scrollbar_width()..self.width
+    }
+
+    pub fn minimap_columns(self) -> Range<usize> {
+        let end = self.scrollbar_columns().start;
+        end - self.minimap..end
+    }
+
+    pub fn can_show_minimap(self) -> bool {
+        self.rows >= 4 && self.width >= self.gutter + MINIMAP_COLUMNS + 35
     }
 
     fn can_show_scrollbar(self) -> bool {
-        self.width >= self.gutter + 3 && self.rows >= 2
+        self.width >= self.gutter + self.minimap + 3 && self.rows >= 2
     }
 }
 
@@ -295,10 +319,14 @@ pub struct View {
     lines: HashMap<usize, Line>,
     last_top: Option<(usize, Row)>,
     scrollbar_fit: Option<(LayoutKey, usize, bool)>,
+    minimap: Option<Minimap>,
 }
 
 impl View {
     pub fn prepare(&mut self, doc: &Document, mut geo: Geometry, conf: &Config) -> Geometry {
+        if conf.minimap && geo.can_show_minimap() {
+            geo.minimap = MINIMAP_COLUMNS + 1;
+        }
         let key = |geo: Geometry| {
             (
                 doc.revision(),
@@ -389,7 +417,9 @@ impl View {
     }
 
     pub fn scrollbar(&mut self, doc: &Document, geo: Geometry) -> Option<Scrollbar> {
-        geo.scrollbar_column()?;
+        if !geo.scrollbar {
+            return None;
+        }
         let wrap = self.cache_key.expect("view prepared").2;
         let last = self.last_top(doc, geo.rows);
         let max_offset = self.scroll_offset(doc, last, wrap);
@@ -441,6 +471,23 @@ impl View {
                 part: 0,
             };
         }
+    }
+
+    pub fn minimap(&mut self, doc: &Document, geo: Geometry, tab: usize) -> Option<&Minimap> {
+        if geo.minimap == 0 {
+            self.minimap = None;
+            return None;
+        }
+        let key = (doc.revision(), geo.rows, tab);
+        if self.minimap.as_ref().is_none_or(|map| map.key != key) {
+            self.minimap = Some(Minimap::new(doc, key));
+        }
+        self.minimap.as_ref()
+    }
+
+    pub fn scroll_to_line(&mut self, doc: &Document, geo: Geometry, line: usize) {
+        self.top = self.shift(doc, Row { line, part: 0 }, -((geo.rows / 2) as isize));
+        self.clamp_scroll(doc, geo);
     }
 
     pub fn line(&mut self, doc: &Document, line: usize) -> &Line {
@@ -597,8 +644,8 @@ mod tests {
         let dimensions = Geometry::new(18, 8, 1, false, false, true);
         let mut view = View::default();
         let geo = view.prepare(&doc, dimensions, &config);
-        assert_eq!(geo.scrollbar_column(), Some(17));
-        assert_eq!(geo.text_width(), 17);
+        assert_eq!(geo.scrollbar_columns(), 16..18);
+        assert_eq!(geo.text_width(), 16);
         let start = view.scrollbar(&doc, geo).unwrap();
         assert_eq!(start.start, 0);
 
@@ -624,6 +671,30 @@ mod tests {
         let geo = view.prepare(&doc, dimensions, &config);
         assert_eq!(geo.text_width(), 18);
         assert!(view.scrollbar(&doc, geo).is_none());
+    }
+
+    #[test]
+    fn minimap_reserves_space_and_maps_the_whole_document() {
+        let doc = Document::new(Rope::from_str(&"hello\n".repeat(1_000)), false, false);
+        let config = Config {
+            minimap: true,
+            ..Config::default()
+        };
+        let dimensions = |width| Geometry::new(width, 10, 1_001, false, false, false);
+        let mut view = View::default();
+        let geo = view.prepare(&doc, dimensions(80), &config);
+        assert_eq!(geo.minimap_columns(), 65..78);
+        assert_eq!(geo.scrollbar_columns(), 78..80);
+        assert_eq!(geo.text_width(), 65);
+        let map = view.minimap(&doc, geo, config.tab_size).unwrap();
+        assert_eq!(map.line_at(0), Some(0));
+        assert_eq!(map.line_at(geo.rows - 1), Some(1_000));
+        assert!(map.dots.iter().all(|row| row[0] != 0));
+
+        let narrow = view.prepare(&doc, dimensions(28), &config);
+        assert!(narrow.minimap_columns().is_empty());
+        assert_eq!(narrow.scrollbar_columns(), 26..28);
+        assert!(view.minimap(&doc, narrow, config.tab_size).is_none());
     }
 
     #[test]

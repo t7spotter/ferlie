@@ -101,6 +101,7 @@ pub enum Action {
     Wrap,
     Mouse,
     Syntax,
+    Minimap,
     Appearance,
     AppearanceFocus(usize),
     AppearanceChange(usize, bool),
@@ -141,6 +142,7 @@ pub const VIEW_MENU: &[(&str, &str, Action)] = &[
     ("Word wrap", "", Action::Wrap),
     ("Mouse capture", "F2", Action::Mouse),
     ("Syntax colors", "", Action::Syntax),
+    ("Minimap", "", Action::Minimap),
 ];
 
 #[derive(Clone, Copy)]
@@ -1091,6 +1093,19 @@ impl App {
                 );
             }
             Action::Syntax => self.config.syntax = !self.config.syntax,
+            Action::Minimap => {
+                self.config.minimap = !self.config.minimap;
+                self.status = Some(
+                    if !self.config.minimap {
+                        "Minimap off"
+                    } else if self.geo.can_show_minimap() {
+                        "Minimap on"
+                    } else {
+                        "Minimap on · enlarge terminal to show it"
+                    }
+                    .into(),
+                );
+            }
             Action::Appearance => {
                 self.drag = None;
                 self.overlay = Some(Overlay::Appearance(appearance::Editor::new(&self.config)));
@@ -1477,7 +1492,7 @@ impl App {
             return;
         }
         let in_document = (geo.top..geo.top + geo.rows).contains(&y);
-        if down && in_document && geo.scrollbar_column() == Some(x) {
+        if down && in_document && geo.scrollbar_columns().contains(&x) {
             let tab = self.tab_mut();
             if let Some(bar) = tab.view.scrollbar(&tab.doc, geo) {
                 let row = y - geo.top;
@@ -1493,6 +1508,22 @@ impl App {
                 self.status = None;
                 return;
             }
+        }
+        if down && in_document && geo.minimap_columns().contains(&x) {
+            let tab_size = self.config.tab_size;
+            let tab = self.tab_mut();
+            if let Some(line) = tab
+                .view
+                .minimap(&tab.doc, geo, tab_size)
+                .and_then(|map| map.line_at(y - geo.top))
+            {
+                tab.view.scroll_to_line(&tab.doc, geo, line);
+                self.status = None;
+                self.reveal = false;
+            }
+            self.drag = None;
+            self.click = None;
+            return;
         }
         if down && in_document {
             self.status = None;

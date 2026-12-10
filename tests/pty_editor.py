@@ -25,6 +25,7 @@ BINARY = Path(sys.argv.pop(1) if len(sys.argv) > 1 else "target/debug/ferlie").r
 CSI = re.compile(rb"\x1b\[[0-?]*[ -/]*[@-~]")
 OSC = re.compile(rb"\x1b\][^\x07]*(?:\x07|\x1b\\)")
 UP, DOWN, RIGHT, END = b"\x1b[A", b"\x1b[B", b"\x1b[C", b"\x1b[F"
+LEFT = b"\x1b[D"
 SHIFT_RIGHT = b"\x1b[1;2C"
 F4, F6, F10 = b"\x1bOS", b"\x1b[17~", b"\x1b[21~"
 
@@ -324,12 +325,33 @@ class EditorPTY(unittest.TestCase):
     def test_scrollbar_track_and_drag_keep_the_caret_in_place(self):
         data = b"FIRST LINE\n" + b"middle\n" * 200 + b"LAST LINE\n"
         session, path = self.start(data=data)
-        column, top, bottom = session.cols - 1, 3, session.rows - 2
+        column, top, bottom = session.cols - 2, 3, session.rows - 2
         self.assertIn("LAST LINE", plain(session.send(click(column, bottom))))
 
         drag = mouse(0, column, bottom) + mouse(32, column, top) + mouse(0, column, top, release=True)
         self.assertIn("FIRST LINE", plain(session.send(drag)))
         self.assertIn("LAST LINE", plain(session.send(click(column, bottom))))
+        output = session.send(b"X" + control("s"))
+        session.assert_file(path, b"X" + data, output)
+        self.finish(session)
+
+    def test_minimap_toggle_and_click_to_navigate(self):
+        data = b"FIRST LINE\n" + b"middle\n" * 1_000 + b"LAST LINE\n"
+        session, path = self.start(data=data)
+        open_view = F10 + LEFT
+        braille = r"[\u2801-\u28ff]"
+        self.assertRegex(plain(session.send(open_view)), r"Minimap *Off")
+        enabled = plain(session.send(DOWN * 5 + b"\r"))
+        self.assertIn("Minimap on", enabled)
+        self.assertRegex(enabled, braille)
+
+        column = session.cols - 8
+        self.assertIn("LAST LINE", plain(session.send(click(column, session.rows - 2))))
+        self.assertIn("FIRST LINE", plain(session.send(click(column, 3))))
+        self.assertRegex(plain(session.send(open_view)), r"Minimap *On")
+        disabled = plain(session.send(DOWN * 5 + b"\r"))
+        self.assertIn("Minimap off", disabled)
+        self.assertNotRegex(plain(session.send(click(session.cols - 2, session.rows - 2))), braille)
         output = session.send(b"X" + control("s"))
         session.assert_file(path, b"X" + data, output)
         self.finish(session)

@@ -83,6 +83,8 @@ In **Open** and **Save as**, type a path to see matching suggestions. Type `/` t
 
 Click to place the caret. Drag to select. Double-click selects a word and triple-click selects a logical line. For longer files, drag the scrollbar on the right or click its track to jump through the file. Use your terminal’s native Paste command for local clipboard text during SSH sessions. The editor reports which clipboard it used for copy and paste.
 
+Toggle **View → Minimap** to show a compact file overview next to the scrollbar. The highlighted band marks the visible lines. Click the minimap to jump to a different part of the file.
+
 Open **View → Appearance** to preview themes, accent colors, and editor layout. Choose **Apply** for this session or **Save as default** for future launches.
 
 Ferlie supports UTF-8, LF and CRLF, configurable tabs and wrapping, syntax highlighting, and tabs for multiple files. In-place saves use a same-directory atomic replacement after checking for external edits. If the file changed on disk, use **Save as** to keep your draft in a separate file.

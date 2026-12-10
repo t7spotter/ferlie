@@ -5,7 +5,7 @@ const PATH_SUGGESTION_ROWS: usize = 6;
 use crate::{
     app::{Action, App, Field, Hit, Menu, Overlay, Pending, Prompt, NUMBERED_TAB_KEYS},
     config::{Accent, Theme},
-    layout::MASCOT_HEADER_ROWS,
+    layout::{Geometry, Minimap, MASCOT_HEADER_ROWS},
 };
 use ratatui::{
     buffer::Buffer,
@@ -254,6 +254,10 @@ impl Palette {
 const HELP: &[(&str, &str)] = &[
     ("Click / drag", "Place the caret / select"),
     ("Scrollbar", "Click to jump or drag to scroll"),
+    (
+        "View → Minimap",
+        "Toggle the file overview and click it to jump",
+    ),
     ("Double / triple click", "Select a word / line"),
     ("Shift+Arrow", "Extend selection"),
     ("Ctrl+Left / Right", "Move by word"),
@@ -537,11 +541,49 @@ fn overlaps(a: &Range<usize>, b: &Range<usize>) -> bool {
     a.start < b.end && b.start < a.end
 }
 
+fn draw_minimap(
+    buffer: &mut Buffer,
+    geo: Geometry,
+    palette: &Palette,
+    map: &Minimap,
+    visible: Range<usize>,
+) {
+    let columns = geo.minimap_columns();
+    for (row, dots) in map.dots.iter().enumerate() {
+        let y = geo.top + row;
+        let style = if overlaps(&visible, &map.lines_at(row)) {
+            match palette.colors {
+                Colors::Mono | Colors::Basic => palette.bar.patch(palette.selected),
+                _ => palette.panel.patch(palette.accent),
+            }
+        } else {
+            palette.bar.patch(palette.quiet)
+        };
+        fill(buffer, rect(columns.start, y, columns.len(), 1), style);
+        put(buffer, columns.start, y, 1, "│", style);
+        for (index, &dots) in dots.iter().enumerate().filter(|(_, dots)| **dots != 0) {
+            let symbol = char::from_u32(0x2800 + u32::from(dots)).expect("Braille pattern");
+            put(
+                buffer,
+                columns.start + 1 + index,
+                y,
+                1,
+                symbol.encode_utf8(&mut [0; 4]),
+                style,
+            );
+        }
+    }
+}
+
 fn draw_document(buffer: &mut Buffer, app: &mut App, palette: &Palette) -> Option<(u16, u16)> {
     let geo = app.geo;
     let tab = &mut app.tabs[app.active];
     let (caret, caret_x) = tab.view.caret(&tab.doc);
     let rows = tab.view.rows(&tab.doc, geo.rows);
+    let visible = rows
+        .first()
+        .zip(rows.last())
+        .map_or(0..0, |(first, last)| first.line..last.line + 1);
     let horizontal = tab.view.left;
     let selected = tab.doc.selection().range();
     let brackets = tab.doc.matching_brackets();
@@ -667,22 +709,32 @@ fn draw_document(buffer: &mut Buffer, app: &mut App, palette: &Palette) -> Optio
             cursor = Some(((geo.gutter + caret_x - left) as u16, y as u16));
         }
     }
-    if let Some((column, bar)) = geo
-        .scrollbar_column()
-        .zip(tab.view.scrollbar(&tab.doc, geo))
-    {
-        fill(buffer, rect(column, geo.top, 1, geo.rows), palette.bar);
+    if let Some(map) = tab.view.minimap(&tab.doc, geo, app.config.tab_size) {
+        draw_minimap(buffer, geo, palette, map, visible);
+    }
+    if let Some(bar) = tab.view.scrollbar(&tab.doc, geo) {
+        let columns = geo.scrollbar_columns();
+        let (thumb, track) = if columns.len() == 2 {
+            ("██", " │")
+        } else {
+            ("▐", "│")
+        };
+        fill(
+            buffer,
+            rect(columns.start, geo.top, columns.len(), geo.rows),
+            palette.bar,
+        );
         for row in 0..geo.rows {
             let (symbol, ink) = if (bar.start..bar.start + bar.length).contains(&row) {
-                ("▐", palette.accent)
+                (thumb, palette.accent)
             } else {
-                ("│", palette.quiet)
+                (track, palette.quiet)
             };
             put(
                 buffer,
-                column,
+                columns.start,
                 geo.top + row,
-                1,
+                columns.len(),
                 symbol,
                 palette.bar.patch(ink),
             );
@@ -1247,6 +1299,7 @@ fn draw_overlay(
                     Action::Wrap => Some(app.config.word_wrap),
                     Action::Mouse => Some(app.config.mouse),
                     Action::Syntax => Some(app.config.syntax),
+                    Action::Minimap => Some(app.config.minimap),
                     _ => None,
                 };
                 let label = indicator.map_or_else(
