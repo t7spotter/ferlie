@@ -30,9 +30,15 @@ The installer selects an x86_64 or ARM64 binary, verifies its SHA-256 checksum, 
 
 Rerun the latest-release install command to update Ferlie. If you installed with `--bin-dir`, pass the same directory again. The installer verifies the download before replacing the existing binary. Run `ferlie --version` to check the installed version.
 
-Run `ferlie --uninstall` on the machine where Ferlie is installed. It removes the executable you launched and preserves config and recovery files. If you have multiple copies or installed outside `PATH`, run the copy you want to remove by its full path. The command also works over SSH without an interactive terminal.
+In Ferlie 0.2.0 and later, run `ferlie --uninstall` on the machine where Ferlie is installed. It removes the executable you launched and preserves config and recovery files. If you have multiple copies or installed outside `PATH`, run the copy you want to remove by its full path. The command also works over SSH without an interactive terminal.
 
-For older release binaries, run `sh install.sh --uninstall` with the same `--bin-dir` if you supplied one. For a Cargo-managed installation, use `cargo uninstall ferlie` to update Cargo’s installation records.
+For Ferlie 0.1.0, use the installer’s uninstall option. Pass the same `--bin-dir` if you supplied one when you installed Ferlie.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/t7spotter/ferlie/main/install.sh | sh -s -- --uninstall
+```
+
+For a Cargo-managed installation, use `cargo uninstall ferlie` to update Cargo’s installation records.
 
 ### Build from source
 

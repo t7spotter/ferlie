@@ -1,5 +1,11 @@
 # Ferlie changelog
 
+## 0.2.0
+
+- Customize Ferlie from **View → Appearance** or **F6**. Preview themes, accents, and editor layout, then apply the settings for the session or save them as defaults.
+- Run `ferlie --uninstall` to remove the standalone installation you launched while preserving configuration and recovery drafts.
+- The installer reports download progress, checksum verification, and the destination it installs or updates.
+
 ## 0.1.0
 
 - Modeless editing with mouse selection, familiar shortcuts, and tabbed files.
