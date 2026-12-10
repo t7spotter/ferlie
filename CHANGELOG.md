@@ -1,5 +1,11 @@
 # Ferlie changelog
 
+## 0.5.0
+
+- Drag the wider, two-column scrollbar to navigate long files.
+- Toggle **View → Minimap** for a clickable file overview that highlights the visible lines. Set `minimap = true` to enable it at startup.
+- Find contribution links and donation addresses in the README.
+
 ## 0.4.0
 
 - Stabilize punctuation when repainting lines with mixed right-to-left and left-to-right text.
