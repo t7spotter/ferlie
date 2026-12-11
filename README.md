@@ -106,12 +106,25 @@ Pick Vim when you want modal speed, macros, plugins, and an ecosystem that lasts
 
 ## More ways to install
 
+**Use a package manager.** Every option installs the same prebuilt native binary, so nothing compiles and no Python or Node runtime runs. Your package manager handles updates and removal.
+
+| Package manager | Install | Update | Remove |
+| --- | --- | --- | --- |
+| [Homebrew](https://github.com/t7spotter/homebrew-ferlie) (macOS, Linux) | `brew install t7spotter/ferlie/ferlie` | `brew upgrade ferlie` | `brew uninstall ferlie` |
+| [Cargo](https://crates.io/crates/ferlie) with [cargo-binstall](https://github.com/cargo-bins/cargo-binstall) | `cargo binstall ferlie` | `cargo binstall ferlie` | `cargo uninstall ferlie` |
+| [pipx](https://pypi.org/project/ferlie/) | `pipx install ferlie` | `pipx upgrade ferlie` | `pipx uninstall ferlie` |
+| [uv](https://pypi.org/project/ferlie/) | `uv tool install ferlie` | `uv tool upgrade ferlie` | `uv tool uninstall ferlie` |
+| pip | `pip install --user ferlie` | `pip install --user --upgrade ferlie` | `pip uninstall ferlie` |
+| [mise](https://mise.jdx.dev) | `mise use -g 'github:t7spotter/ferlie[bin=ferlie]'` | `mise upgrade` | `mise uninstall` |
+
+Try Ferlie without installing it: `uvx ferlie`. Ferlie ships for Linux and macOS on x86_64 and ARM64. With mise, keep the `[bin=ferlie]` part, because the release files are named by platform.
+
 **Pin a version.** Download the installer, read it, and name the release you want.
 
 ```sh
 curl -fsSLo install.sh https://raw.githubusercontent.com/t7spotter/ferlie/main/install.sh
 less install.sh
-sh install.sh --version v0.7.0
+sh install.sh --version v0.8.1
 ```
 
 Pass `--bin-dir /your/bin` to choose another folder, or `--repo OWNER/REPO` to install from a fork.
@@ -119,10 +132,10 @@ Pass `--bin-dir /your/bin` to choose another folder, or `--repo OWNER/REPO` to i
 **Build from source.** You need Rust 1.88 or newer.
 
 ```sh
-cargo install --locked --git https://github.com/t7spotter/ferlie.git
+cargo install --locked ferlie
 ```
 
-**Update and uninstall.** Run `ferlie --update` to move a standalone install to the latest release. Ferlie verifies the download before replacing itself and keeps your config and recovery drafts. `ferlie --uninstall` removes the executable you launched and leaves your config and drafts alone. Both work over SSH. For a Cargo-managed install, rerun the Cargo install command with `--force` to update and use `cargo uninstall ferlie` to remove it. Ferlie 0.1.0 predates `--uninstall`. Use the installer's `--uninstall` option for it. Copies managed by Homebrew, Cargo, Nix, Snap, or a system package manager never check for updates, and the commands name the right package manager instead. Run `ferlie --version` to see what you have. Installs older than 0.3.0 have no `--update`. Rerun the installer to upgrade them.
+**Update and uninstall.** Run `ferlie --update` to move a standalone install to the latest release. Ferlie verifies the download before replacing itself and keeps your config and recovery drafts. `ferlie --uninstall` removes the executable you launched and leaves your config and drafts alone. Both work over SSH. For a Cargo-managed install, rerun the Cargo install command with `--force` to update and use `cargo uninstall ferlie` to remove it. Ferlie 0.1.0 predates `--uninstall`. Use the installer's `--uninstall` option for it. Copies managed by Homebrew, Cargo, mise, pip, pipx, uv, Nix, Snap, or a system package manager never check for updates, and the commands name the right package manager instead. Run `ferlie --version` to see what you have. Installs older than 0.3.0 have no `--update`. Rerun the installer to upgrade them.
 
 ## Essential shortcuts
 
