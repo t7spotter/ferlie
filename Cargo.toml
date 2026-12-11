@@ -1,10 +1,38 @@
 [package]
 name = "ferlie"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2021"
 rust-version = "1.88"
 description = "A mouse-friendly terminal text editor"
 license = "MIT"
+repository = "https://github.com/t7spotter/ferlie"
+readme = "README.md"
+keywords = ["editor", "terminal", "tui", "text-editor", "nano"]
+categories = ["command-line-utilities", "text-editors"]
+# install.sh is embedded by the updater, so it must stay in the package.
+exclude = ["/.github", "/docs/media", "/docs/history", "/docs/*.cast", "/docs/*.png", "/PLAN.md", "/tests", "/packaging"]
+
+# cargo-binstall downloads the release binaries instead of compiling.
+[package.metadata.binstall]
+pkg-fmt = "bin"
+
+[package.metadata.binstall.overrides.x86_64-unknown-linux-gnu]
+pkg-url = "{ repo }/releases/download/v{ version }/linux-x86_64"
+
+[package.metadata.binstall.overrides.x86_64-unknown-linux-musl]
+pkg-url = "{ repo }/releases/download/v{ version }/linux-x86_64"
+
+[package.metadata.binstall.overrides.aarch64-unknown-linux-gnu]
+pkg-url = "{ repo }/releases/download/v{ version }/linux-arm64"
+
+[package.metadata.binstall.overrides.aarch64-unknown-linux-musl]
+pkg-url = "{ repo }/releases/download/v{ version }/linux-arm64"
+
+[package.metadata.binstall.overrides.x86_64-apple-darwin]
+pkg-url = "{ repo }/releases/download/v{ version }/macos-x86_64"
+
+[package.metadata.binstall.overrides.aarch64-apple-darwin]
+pkg-url = "{ repo }/releases/download/v{ version }/macos-arm64"
 
 [dependencies]
 arboard = { version = "3.6", default-features = false, features = ["wayland-data-control"] }
