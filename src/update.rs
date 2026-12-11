@@ -339,6 +339,15 @@ fn package_manager(path: &Path, cargo_bin: Option<&Path>) -> Option<&'static str
         Some("Snap")
     } else if cargo_bin.is_some_and(|bin| path.starts_with(bin)) {
         Some("Cargo")
+    } else if contains(b"/mise/installs/") {
+        Some("mise")
+    } else if path
+        .parent()
+        .and_then(Path::parent)
+        .is_some_and(|root| root.join("pyvenv.cfg").is_file())
+    {
+        // pip, pipx, uv tool, and uvx all install into a virtual environment.
+        Some("your Python package manager")
     } else if (path.starts_with("/usr") && !path.starts_with("/usr/local"))
         || path.starts_with("/bin")
         || path.starts_with("/sbin")
@@ -526,6 +535,10 @@ mod tests {
             ),
             ("/home/ada/.cargo/bin/ferlie", Some("Cargo")),
             ("/nix/store/abc-ferlie/bin/ferlie", Some("Nix")),
+            (
+                "/home/ada/.local/share/mise/installs/github-t7spotter-ferlie/0.8.0/ferlie",
+                Some("mise"),
+            ),
             ("/usr/bin/ferlie", Some("your system package manager")),
             ("/usr/local/bin/ferlie", None),
             ("/home/ada/.local/bin/ferlie", None),
@@ -537,5 +550,19 @@ mod tests {
                 "{path}"
             );
         }
+    }
+
+    #[test]
+    fn python_environments_are_left_to_their_manager() {
+        let root = tempfile::tempdir().unwrap();
+        let venv = root.path().join("tools/ferlie");
+        fs::create_dir_all(venv.join("bin")).unwrap();
+        let executable = venv.join("bin/ferlie");
+        assert_eq!(package_manager(&executable, None), None);
+        fs::write(venv.join("pyvenv.cfg"), "home = /usr/bin\n").unwrap();
+        assert_eq!(
+            package_manager(&executable, None),
+            Some("your Python package manager")
+        );
     }
 }
