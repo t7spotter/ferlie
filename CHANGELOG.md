@@ -1,5 +1,9 @@
 # Ferlie changelog
 
+## 0.8.1
+
+- Leave mise installs to mise even when `MISE_DATA_DIR` points somewhere else.
+
 ## 0.8.0
 
 - Install Ferlie with your package manager: Homebrew (`brew install t7spotter/ferlie/ferlie`), `cargo binstall ferlie`, `pipx install ferlie`, `uv tool install ferlie`, `uvx ferlie`, and mise. Each installs the same prebuilt native binary, and each package manager handles updates and removal.

@@ -341,7 +341,11 @@ fn pip_record(root: &Path) -> bool {
 }
 
 /// Names the package manager that owns an executable, if any.
-fn package_manager(path: &Path, cargo_bin: Option<&Path>) -> Option<&'static str> {
+fn package_manager(
+    path: &Path,
+    cargo_bin: Option<&Path>,
+    mise_data: Option<&Path>,
+) -> Option<&'static str> {
     let text = path.as_os_str().as_bytes();
     let contains = |needle: &[u8]| text.windows(needle.len()).any(|window| window == needle);
     if contains(b"/Cellar/")
@@ -355,7 +359,10 @@ fn package_manager(path: &Path, cargo_bin: Option<&Path>) -> Option<&'static str
         Some("Snap")
     } else if cargo_bin.is_some_and(|bin| path.starts_with(bin)) {
         Some("Cargo")
-    } else if contains(b"/mise/installs/") {
+    } else if contains(b"/mise/installs/")
+        || contains(b"/installs/github-t7spotter-ferlie/")
+        || mise_data.is_some_and(|data| path.starts_with(data.join("installs")))
+    {
         Some("mise")
     } else if path
         .parent()
@@ -375,6 +382,12 @@ fn package_manager(path: &Path, cargo_bin: Option<&Path>) -> Option<&'static str
     }
 }
 
+fn mise_data() -> Option<PathBuf> {
+    env::var_os("MISE_DATA_DIR")
+        .map(PathBuf::from)
+        .and_then(|data| fs::canonicalize(data).ok())
+}
+
 fn cargo_bin() -> Option<PathBuf> {
     env::var_os("CARGO_HOME")
         .map(PathBuf::from)
@@ -386,7 +399,7 @@ fn cargo_bin() -> Option<PathBuf> {
 /// The canonical path of a copy that Ferlie manages itself. `None` for package-managed copies.
 fn installation() -> Option<PathBuf> {
     let path = fs::canonicalize(env::current_exe().ok()?).ok()?;
-    package_manager(&path, cargo_bin().as_deref())
+    package_manager(&path, cargo_bin().as_deref(), mise_data().as_deref())
         .is_none()
         .then_some(path)
 }
@@ -446,7 +459,7 @@ fn installed_executable() -> io::Result<(PathBuf, fs::Metadata)> {
     let path = env::current_exe()?;
     if let Some(manager) = fs::canonicalize(&path)
         .ok()
-        .and_then(|real| package_manager(&real, cargo_bin().as_deref()))
+        .and_then(|real| package_manager(&real, cargo_bin().as_deref(), mise_data().as_deref()))
     {
         return Err(io::Error::other(format!(
             "{} is managed by {manager}. Use {manager} to update or remove it.",
@@ -562,11 +575,21 @@ mod tests {
             ("/usr2/ferlie", None),
         ] {
             assert_eq!(
-                package_manager(Path::new(path), Some(cargo)),
+                package_manager(Path::new(path), Some(cargo), None),
                 manager,
                 "{path}"
             );
         }
+    }
+
+    #[test]
+    fn mise_installs_in_a_custom_data_directory_are_left_to_mise() {
+        let data = Path::new("/srv/tools/mise-data");
+        let tool = Path::new("/srv/tools/mise-data/installs/other/1.0/other");
+        assert_eq!(package_manager(tool, None, Some(data)), Some("mise"));
+        assert_eq!(package_manager(tool, None, None), None);
+        let ferlie = Path::new("/srv/tools/data/installs/github-t7spotter-ferlie/0.8.1/ferlie");
+        assert_eq!(package_manager(ferlie, None, None), Some("mise"));
     }
 
     #[test]
@@ -576,10 +599,10 @@ mod tests {
         fs::create_dir_all(executable.parent().unwrap()).unwrap();
         let packages = root.path().join(".local/lib/python3.12/site-packages");
         fs::create_dir_all(packages.join("other-1.0.dist-info")).unwrap();
-        assert_eq!(package_manager(&executable, None), None);
+        assert_eq!(package_manager(&executable, None, None), None);
         fs::create_dir(packages.join("ferlie-0.8.0.dist-info")).unwrap();
         assert_eq!(
-            package_manager(&executable, None),
+            package_manager(&executable, None, None),
             Some("your Python package manager")
         );
     }
@@ -590,10 +613,10 @@ mod tests {
         let venv = root.path().join("tools/ferlie");
         fs::create_dir_all(venv.join("bin")).unwrap();
         let executable = venv.join("bin/ferlie");
-        assert_eq!(package_manager(&executable, None), None);
+        assert_eq!(package_manager(&executable, None, None), None);
         fs::write(venv.join("pyvenv.cfg"), "home = /usr/bin\n").unwrap();
         assert_eq!(
-            package_manager(&executable, None),
+            package_manager(&executable, None, None),
             Some("your Python package manager")
         );
     }
