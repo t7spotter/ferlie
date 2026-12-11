@@ -80,7 +80,11 @@ jobs:
           done
       - uses: actions/attest-build-provenance@v3
         with:
-          subject-path: dist/linux-* dist/macos-*
+          subject-path: |
+            dist/linux-x86_64
+            dist/linux-arm64
+            dist/macos-x86_64
+            dist/macos-arm64
       - name: Publish one release with all eight assets
         env:
           GH_TOKEN: ${{ github.token }}
