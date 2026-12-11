@@ -46,7 +46,8 @@ impl Geometry {
         } else {
             0
         };
-        let header = if mascot && width >= 55 && height >= 10 {
+        // The 3-row mascot costs two rows, so short terminals use the 1-row header.
+        let header = if mascot && width >= 55 && height >= 24 {
             MASCOT_HEADER_ROWS
         } else {
             1

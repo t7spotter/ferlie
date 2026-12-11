@@ -155,7 +155,10 @@ impl Syntax {
                         {
                             if Some(style.foreground) != foreground {
                                 let color = style.foreground;
-                                spans.push((range, Color::Rgb(color.r, color.g, color.b)));
+                                spans.push((
+                                    range,
+                                    ferlie_color((color.r, color.g, color.b), light),
+                                ));
                             }
                         }
                     } else {
@@ -182,6 +185,20 @@ impl Syntax {
     pub fn line(&self, line: usize) -> &[(Range<usize>, Color)] {
         self.cache.get(&line).map_or(&[], Vec::as_slice)
     }
+}
+
+/// Moves the bundled themes onto Ferlie's palette, the one `config_spans` uses.
+/// Comments become readable on Ferlie's canvas, and base16's red, which reads as an
+/// error, becomes the label color.
+fn ferlie_color(rgb: (u8, u8, u8), light: bool) -> Color {
+    let (r, g, b) = match (light, rgb) {
+        (false, (0x65, 0x73, 0x7e)) => (143, 160, 181),
+        (false, (0xbf, 0x61, 0x6a)) => (125, 196, 209),
+        (false, (0xd0, 0x87, 0x70)) => (235, 174, 123),
+        (true, (0x96, 0x98, 0x96)) => (85, 100, 111),
+        (_, rgb) => rgb,
+    };
+    Color::Rgb(r, g, b)
 }
 
 pub fn config_spans(line: &str, light: bool) -> Spans {

@@ -99,8 +99,11 @@ fn main() -> ExitCode {
                     let (notice, check) = update::start(update_check);
                     if let Some(notice) = notice {
                         app.status = Some(match app.status.take() {
-                            Some(status) => format!("{status} · {notice}"),
-                            None => notice,
+                            Some(status) => app::Status {
+                                text: format!("{} · {notice}", status.text),
+                                ..status
+                            },
+                            None => app::Status::info(notice),
                         });
                     }
                     let result = terminal::run(app);

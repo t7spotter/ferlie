@@ -3,7 +3,9 @@ mod appearance;
 const PATH_SUGGESTION_ROWS: usize = 6;
 
 use crate::{
-    app::{Action, App, Field, Hit, Menu, Overlay, Pending, Prompt, NUMBERED_TAB_KEYS},
+    app::{
+        Action, App, Field, Hit, Menu, Overlay, Pending, Prompt, Status, Tone, NUMBERED_TAB_KEYS,
+    },
     config::{Accent, Theme},
     layout::{Geometry, Minimap, MASCOT_HEADER_ROWS},
 };
@@ -11,6 +13,7 @@ use ratatui::{
     buffer::Buffer,
     layout::Rect,
     style::{Color, Modifier, Style},
+    widgets::{Block, Widget},
     Frame,
 };
 use std::ops::Range;
@@ -18,6 +21,8 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 const BRAND_LABEL: &str = " Ferlie ";
+/// The one-row mascot for short terminals, as in the Appearance preview.
+const COMPACT_MASCOT: &str = "▄█▀█▀▄";
 const MASCOT_PIXELS: [[u8; 8]; MASCOT_HEADER_ROWS * 2] = [
     *b"        ",
     *b"   +    ",
@@ -82,32 +87,17 @@ impl Colors {
         }
     }
 
-    fn syntax(self, value: Color, light: bool) -> Color {
+    fn syntax(self, value: Color) -> Color {
         if let Color::Rgb(r, g, b) = value {
+            // The terminal background is unknown in 16 colors. Magenta and red read on
+            // both black and white, so keywords and literals keep a hue and the rest
+            // uses the default ink.
             let basic = if r > g.saturating_add(35) && b > g {
-                if light {
-                    Color::Magenta
-                } else {
-                    Color::LightMagenta
-                }
-            } else if r > g.saturating_add(25) {
-                if light {
-                    Color::Red
-                } else {
-                    Color::LightRed
-                }
-            } else if b > r.saturating_add(20) {
-                if light {
-                    Color::Blue
-                } else {
-                    Color::LightBlue
-                }
-            } else if g > r.saturating_add(12) {
-                if light {
-                    Color::Green
-                } else {
-                    Color::LightGreen
-                }
+                Color::Magenta
+            } else if r > g.saturating_add(45)
+                || g > r.saturating_add(12) && g > b.saturating_add(12)
+            {
+                Color::Red
             } else {
                 Color::Reset
             };
@@ -125,12 +115,15 @@ struct Palette {
     brand_mark: Color,
     brand_highlight: Color,
     quiet: Style,
+    muted: Color,
     current: Style,
     accent: Style,
     panel: Style,
     field: Style,
     selected: Style,
     matched: Style,
+    current_match: Style,
+    modified: Style,
     bracket: Style,
     warning: Style,
     colors: Colors,
@@ -140,70 +133,47 @@ struct Palette {
 impl Palette {
     fn new(theme: Theme, accent: Accent) -> Self {
         let theme = theme.effective();
-        let colors = Colors::detect(theme);
+        Self::with_colors(theme, accent, Colors::detect(theme))
+    }
+
+    fn with_colors(theme: Theme, accent: Accent, colors: Colors) -> Self {
         let light = theme == Theme::Light;
         let c = |d, l, basic| colors.color(if light { l } else { d }, basic);
         let fg = c((220, 227, 236), (28, 38, 48), Color::Reset);
         let bg = c((17, 22, 30), (248, 249, 246), Color::Reset);
-        let bar = c((29, 37, 49), (227, 234, 232), Color::Reset);
-        let panel = c((40, 50, 64), (218, 228, 225), Color::Reset);
-        let current = c((23, 31, 42), (235, 241, 238), Color::Reset);
+        // The 256-color greys are ten levels apart and would merge the dark line, bar,
+        // and panel, so each surface takes its own step after the canvas (234).
+        let stepped = matches!(colors, Colors::Indexed) && !light;
+        let surface = |index, dark, light| {
+            if stepped {
+                Color::Indexed(index)
+            } else {
+                c(dark, light, Color::Reset)
+            }
+        };
+        let bar = surface(236, (29, 37, 49), (227, 234, 232));
+        let panel = surface(237, (40, 50, 64), (218, 228, 225));
+        let current = surface(235, (31, 41, 56), (232, 238, 235));
         let quiet = c((143, 160, 181), (75, 96, 108), Color::Reset);
-        let (dark_ink, light_ink, dark_basic, light_basic, dark_selection, light_selection) =
-            match accent {
-                Accent::Teal => (
-                    (116, 224, 199),
-                    (14, 89, 73),
-                    Color::Cyan,
-                    Color::Blue,
-                    (38, 99, 97),
-                    (25, 100, 87),
-                ),
-                Accent::Blue => (
-                    (145, 196, 255),
-                    (31, 77, 149),
-                    Color::LightBlue,
-                    Color::Blue,
-                    (41, 79, 131),
-                    (41, 88, 152),
-                ),
-                Accent::Violet => (
-                    (210, 178, 255),
-                    (94, 53, 147),
-                    Color::LightMagenta,
-                    Color::Magenta,
-                    (85, 60, 127),
-                    (101, 69, 149),
-                ),
-                Accent::Amber => (
-                    (255, 202, 114),
-                    (116, 65, 14),
-                    Color::LightYellow,
-                    Color::Yellow,
-                    (104, 74, 34),
-                    (132, 79, 32),
-                ),
-                Accent::Rose => (
-                    (255, 168, 192),
-                    (139, 43, 76),
-                    Color::LightRed,
-                    Color::Red,
-                    (115, 59, 83),
-                    (145, 59, 92),
-                ),
-            };
-        let accent = c(
-            dark_ink,
-            light_ink,
-            if light { light_basic } else { dark_basic },
-        );
-        let brand_mark = c((47, 174, 176), (13, 108, 119), Color::Cyan);
-        let brand_highlight = c((132, 238, 222), (37, 151, 143), Color::LightCyan);
-        let warning = c(
-            (255, 195, 122),
-            (132, 61, 19),
-            if light { Color::Red } else { Color::Yellow },
-        );
+        let (dark_ink, light_ink, dark_selection, light_selection) = match accent {
+            Accent::Teal => ((116, 224, 199), (14, 89, 73), (38, 99, 97), (25, 100, 87)),
+            Accent::Blue => ((145, 196, 255), (31, 77, 149), (41, 79, 131), (41, 88, 152)),
+            Accent::Violet => (
+                (210, 178, 255),
+                (94, 53, 147),
+                (85, 60, 127),
+                (101, 69, 149),
+            ),
+            Accent::Amber => ((255, 202, 114), (116, 65, 14), (104, 74, 34), (132, 79, 32)),
+            Accent::Rose => ((255, 168, 192), (139, 43, 76), (115, 59, 83), (145, 59, 92)),
+        };
+        // 16-color terminals may have either background, so the accent becomes bold
+        // default ink there instead of a hue that disappears on one of them.
+        let accent = c(dark_ink, light_ink, Color::Reset);
+        let brand_mark = c((47, 174, 176), (13, 108, 119), Color::Reset);
+        let brand_highlight = c((132, 238, 222), (37, 151, 143), Color::Reset);
+        // Coral and brick red stay clear of every accent, Amber included.
+        let warning = c((255, 128, 112), (176, 38, 30), Color::Red);
         let selected = match colors {
             Colors::Mono | Colors::Basic => Style::default().add_modifier(Modifier::REVERSED),
             _ => Style::default()
@@ -215,6 +185,19 @@ impl Palette {
             _ => Style::default()
                 .fg(c((254, 228, 171), (77, 41, 12), Color::Reset))
                 .bg(c((77, 60, 33), (247, 226, 158), Color::Reset)),
+        };
+        let current_match = match colors {
+            Colors::Mono | Colors::Basic => {
+                Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD)
+            }
+            _ => Style::default()
+                .fg(c((17, 22, 30), (28, 38, 48), Color::Reset))
+                .bg(c((240, 196, 110), (214, 150, 40), Color::Reset))
+                .add_modifier(Modifier::BOLD),
+        };
+        let modified = match colors {
+            Colors::Mono | Colors::Basic => Style::default().add_modifier(Modifier::BOLD),
+            _ => Style::default().fg(accent).add_modifier(Modifier::BOLD),
         };
         let filename = match colors {
             Colors::Mono | Colors::Basic => Style::default().add_modifier(Modifier::REVERSED),
@@ -232,8 +215,10 @@ impl Palette {
             brand_mark,
             brand_highlight,
             quiet: Style::default().fg(quiet),
+            muted: quiet,
+            // Without a fill, the gutter marks the caret line instead of bold text.
             current: match colors {
-                Colors::Mono | Colors::Basic => base.add_modifier(Modifier::BOLD),
+                Colors::Mono | Colors::Basic => base,
                 _ => base.bg(current),
             },
             accent: Style::default().fg(accent).add_modifier(Modifier::BOLD),
@@ -241,6 +226,8 @@ impl Palette {
             field: base,
             selected,
             matched,
+            current_match,
+            modified,
             bracket: Style::default()
                 .fg(accent)
                 .add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
@@ -251,35 +238,59 @@ impl Palette {
     }
 }
 
-const HELP: &[(&str, &str)] = &[
-    ("Click / drag", "Place the caret / select"),
-    ("Scrollbar", "Click to jump or drag to scroll"),
+const HELP: &[HelpGroup] = &[
     (
-        "View → Minimap",
-        "Toggle the file overview and click it to jump",
+        "Editing",
+        &[
+            ("Click / drag", "Place caret / select"),
+            ("Double / triple click", "Select word / line"),
+            ("Shift+Arrow", "Extend selection"),
+            ("Ctrl+A", "Select all"),
+            ("Ctrl+C / X / V", "Copy / cut / paste"),
+            ("Ctrl+Z / Y", "Undo / redo"),
+        ],
     ),
-    ("Double / triple click", "Select a word / line"),
-    ("Shift+Arrow", "Extend selection"),
-    ("Ctrl+Left / Right", "Move by word"),
-    ("Home / End", "Start / end of line"),
-    ("Ctrl+Home / End", "Start / end of file"),
-    ("Page Up / Down", "Move by a screen"),
-    ("Ctrl+O", "Open a file in a tab"),
-    ("Ctrl+S", "Save · File menu has Save as"),
-    ("Ctrl+Q", "Quit"),
-    ("Ctrl+A", "Select all"),
-    ("Ctrl+C / X / V", "Copy / cut / paste"),
-    ("Ctrl+Z / Y", "Undo / redo"),
-    ("Ctrl+F", "Find · Enter / Shift+Enter"),
-    ("Ctrl+H or F4", "Find and replace · Tab to actions"),
-    ("Ctrl+G", "Go to line or line:column"),
-    ("Ctrl+Page Up / Down", "Switch tabs"),
-    (NUMBERED_TAB_KEYS, "Jump to tabs 1–9 or 10"),
-    ("F2", "Toggle mouse for terminal selection"),
-    ("F6", "Customize appearance"),
-    ("F10", "Menus · Left / Right to switch"),
-    ("F1 / Esc", "Help / close dialog"),
-    ("Terminal Paste", "Paste from the local system over SSH"),
+    (
+        "Moving",
+        &[
+            ("Ctrl+Left / Right", "Move by word"),
+            ("Home / End", "Line start / end"),
+            ("Ctrl+Home / End", "File start / end"),
+            ("Page Up / Down", "Move by a screen"),
+            ("Scrollbar", "Click / drag to scroll"),
+        ],
+    ),
+    (
+        "Files and tabs",
+        &[
+            ("Ctrl+O", "Open a file in a tab"),
+            ("Ctrl+S", "Save · Save as in File"),
+            ("Ctrl+Page Up / Down", "Switch tabs"),
+            (NUMBERED_TAB_KEYS, "Jump to tab 1–10"),
+            ("Ctrl+Q", "Quit"),
+        ],
+    ),
+    (
+        "Search",
+        &[
+            ("Ctrl+F", "Find"),
+            ("Enter / F3", "Next match"),
+            ("Shift+Enter / Shift+F3", "Previous match"),
+            ("F4 / Ctrl+H", "Find and replace"),
+            ("Ctrl+G", "Go to line:column"),
+        ],
+    ),
+    (
+        "View and terminal",
+        &[
+            ("F10", "Open the menus"),
+            ("F6", "Appearance"),
+            ("View → Minimap", "File overview"),
+            ("F2", "Toggle mouse capture"),
+            ("Terminal Paste", "Paste over SSH"),
+            ("F1 / Esc", "Help / close dialog"),
+        ],
+    ),
 ];
 
 fn rect(x: usize, y: usize, width: usize, height: usize) -> Rect {
@@ -371,28 +382,109 @@ fn draw_mascot(buffer: &mut Buffer, x: usize, y: usize, palette: &Palette) {
     }
 }
 
+/// Clips from the start so the end of a path stays visible: `…/src/`.
+fn clipped_left(text: &str, width: usize) -> String {
+    if text.width() <= width {
+        return text.into();
+    }
+    if width == 0 {
+        return String::new();
+    }
+    let mut remaining = width - 1;
+    let mut tail = Vec::new();
+    for g in text.graphemes(true).rev() {
+        let cells = g.width();
+        if cells > remaining {
+            break;
+        }
+        remaining -= cells;
+        tail.push(g);
+    }
+    tail.reverse();
+    format!("…{}", tail.concat())
+}
+
+/// The active file's folder with the home directory shortened to `~`.
+fn folder_label(tab: &crate::app::Tab) -> Option<String> {
+    let parent = tab.location.as_ref()?.display.parent()?;
+    let home = std::env::var_os("HOME")
+        .map(std::path::PathBuf::from)
+        .filter(|home| home.components().count() > 1);
+    let text = match home
+        .as_deref()
+        .and_then(|home| parent.strip_prefix(home).ok())
+    {
+        Some(rest) if rest.as_os_str().is_empty() => "~/".to_owned(),
+        Some(rest) => format!("~/{}/", rest.to_string_lossy()),
+        None => {
+            let text = parent.to_string_lossy();
+            if text.ends_with('/') {
+                text.into_owned()
+            } else {
+                format!("{text}/")
+            }
+        }
+    };
+    Some(clean(&text).into_owned())
+}
+
 fn draw_header(buffer: &mut Buffer, app: &mut App, palette: &Palette) {
     let width = app.geo.width;
     let header = app.geo.header;
     let title_row = header / 2;
     fill(buffer, rect(0, 0, width, header), palette.bar);
-    let mut limit = width;
+
+    // Menus sit at the right edge. A narrow bar drops the least important first and
+    // finally collapses into one label that opens File.
+    let open = match &app.overlay {
+        Some(Overlay::Menu { kind, .. }) => Some(Some(*kind)),
+        Some(Overlay::Help { .. }) => Some(None),
+        _ => None,
+    };
     let menus = [
-        (" Help ", Action::Help),
-        (" View ", Action::ViewMenu),
-        (" Edit ", Action::EditMenu),
-        (" File ", Action::FileMenu),
+        (" File ", Action::FileMenu, Some(Menu::File)),
+        (" Edit ", Action::EditMenu, Some(Menu::Edit)),
+        (" View ", Action::ViewMenu, Some(Menu::View)),
+        (" Help ", Action::Help, None),
     ];
-    for (label, action) in menus {
-        if limit < label.len() + 8 {
-            break;
-        }
-        limit -= label.len();
-        put(buffer, limit, title_row, label.len(), label, palette.bar);
-        hit(&mut app.hits, limit, title_row, label.len(), action);
+    let menus_width = |count: usize| {
+        menus[..count]
+            .iter()
+            .map(|(label, ..)| label.len())
+            .sum::<usize>()
+    };
+    let mut shown = menus.len();
+    while shown > 0 && menus_width(shown) + 8 > width {
+        shown -= 1;
     }
-    let start = if limit >= 24 {
-        let brand_width = put(
+    let mut limit = width;
+    if shown > 0 {
+        limit = width - menus_width(shown);
+        let mut x = limit;
+        for &(label, action, kind) in &menus[..shown] {
+            let style = if open == Some(kind) {
+                palette.bar.patch(palette.selected)
+            } else {
+                palette.bar
+            };
+            put(buffer, x, title_row, label.len(), label, style);
+            hit(&mut app.hits, x, title_row, label.len(), action);
+            x += label.len();
+        }
+    } else if width >= 14 {
+        limit = width - 6;
+        let style = if matches!(open, Some(Some(_))) {
+            palette.bar.patch(palette.selected)
+        } else {
+            palette.bar
+        };
+        put(buffer, limit, title_row, 6, " Menu ", style);
+        hit(&mut app.hits, limit, title_row, 6, Action::FileMenu);
+    }
+
+    let mut start = usize::from(limit > 4);
+    if limit >= 24 {
+        let brand = put(
             buffer,
             0,
             title_row,
@@ -400,140 +492,196 @@ fn draw_header(buffer: &mut Buffer, app: &mut App, palette: &Palette) {
             BRAND_LABEL,
             palette.bar.patch(palette.accent),
         );
+        start = brand + 1;
         if header == MASCOT_HEADER_ROWS {
-            draw_mascot(buffer, brand_width, 0, palette);
-            brand_width + MASCOT_PIXELS[0].len() + 1
-        } else {
-            brand_width + 1
+            draw_mascot(buffer, brand, 0, palette);
+            start = brand + MASCOT_PIXELS[0].len() + 1;
+        } else if app.config.mascot && limit >= 36 {
+            put(
+                buffer,
+                brand,
+                title_row,
+                6,
+                COMPACT_MASCOT,
+                palette.bar.fg(palette.brand_mark),
+            );
+            start = brand + COMPACT_MASCOT.width() + 2;
+        }
+    }
+
+    // The title reads like a path: the folder in muted ink, then the filename.
+    // While the tab bar shows the name, only the folder is repeated here.
+    let tab = app.tab();
+    let tabs_visible = app.geo.top > header && width >= 7;
+    // Menu labels carry their own leading space, which is the gap before them.
+    let end = limit;
+    let available = end.saturating_sub(start);
+    let folder = folder_label(tab);
+    let mut x = start;
+    if tabs_visible {
+        if let Some(folder) = folder {
+            let text = clipped_left(&folder, available);
+            put(
+                buffer,
+                x,
+                title_row,
+                available,
+                &text,
+                palette.bar.patch(palette.quiet),
+            );
         }
     } else {
-        usize::from(limit > 4)
-    };
-    let tab = app.tab();
-    let close_in_title = app.geo.top == header || width < 7;
-    let end = limit.saturating_sub(usize::from(!close_in_title));
-    let available = end.saturating_sub(start);
-    let close_width = if close_in_title && available >= 3 {
-        2
-    } else {
-        0
-    };
-    let dirty_width = if tab.doc.dirty() && available - close_width >= 3 {
-        2
-    } else {
-        0
-    };
-    let text_room = available - dirty_width - close_width;
-    let name = clipped(&clean(&tab.name()), text_room);
-    let name_width = name.width();
-    let padding = usize::from(name_width > 0 && name_width + 2 <= text_room);
-    let label_width = name_width + dirty_width + close_width + 2 * padding;
-    let x = ((width - label_width) / 2)
-        .min(end.saturating_sub(label_width))
-        .max(start);
-    fill(buffer, rect(x, title_row, label_width, 1), palette.filename);
-    put(
-        buffer,
-        x + padding,
-        title_row,
-        name_width,
-        &name,
-        palette.filename,
-    );
-    if dirty_width > 0 {
+        let close_width = if available >= 3 { 2 } else { 0 };
+        let dirty_width = if tab.doc.dirty() && available - close_width >= 3 {
+            2
+        } else {
+            0
+        };
+        let text_room = available - dirty_width - close_width;
+        let name = clipped(&clean(&tab.name()), text_room);
+        let name_width = name.width();
+        let padding = usize::from(name_width > 0 && name_width + 2 <= text_room);
+        let label_width = name_width + dirty_width + close_width + 2 * padding;
+        let folder_room = available
+            .saturating_sub(label_width + 1)
+            .min(available * 2 / 5);
+        if let Some(folder) = folder.filter(|_| folder_room >= 6) {
+            let text = clipped_left(&folder, folder_room);
+            x += put(
+                buffer,
+                x,
+                title_row,
+                folder_room,
+                &text,
+                palette.bar.patch(palette.quiet),
+            ) + 1;
+        }
+        fill(buffer, rect(x, title_row, label_width, 1), palette.filename);
         put(
             buffer,
-            x + padding + name_width + 1,
+            x + padding,
             title_row,
-            1,
-            "●",
-            palette.filename.patch(palette.warning),
-        );
-    }
-    if close_width > 0 {
-        let close_x = x + padding + name_width + dirty_width;
-        put(
-            buffer,
-            close_x,
-            title_row,
-            close_width,
-            " ×",
+            name_width,
+            &name,
             palette.filename,
         );
-        hit(
-            &mut app.hits,
-            close_x,
-            title_row,
-            close_width,
-            Action::CloseTabAt(app.active),
-        );
+        if dirty_width > 0 {
+            put(
+                buffer,
+                x + padding + name_width + 1,
+                title_row,
+                1,
+                "●",
+                palette.filename.patch(palette.modified),
+            );
+        }
+        if close_width > 0 {
+            let close_x = x + padding + name_width + dirty_width;
+            put(
+                buffer,
+                close_x,
+                title_row,
+                close_width,
+                " ×",
+                palette.filename,
+            );
+            hit(
+                &mut app.hits,
+                close_x,
+                title_row,
+                close_width,
+                Action::CloseTabAt(app.active),
+            );
+        }
     }
 
     if app.geo.top == header {
         return;
     }
     fill(buffer, rect(0, header, width, 1), palette.bar);
-    if width < 7 {
-        return;
+    if width >= 7 {
+        draw_tabs(buffer, app, palette, header);
     }
+}
+
+/// Tabs are as wide as their names. The visible window grows around the active tab
+/// one neighbour at a time, so it keeps context on both sides when it can.
+fn draw_tabs(buffer: &mut Buffer, app: &mut App, palette: &Palette, y: usize) {
+    const MAX_NAME: usize = 24;
+    let width = app.geo.width;
+    let count = app.tabs.len();
+    let active = app.active;
+    let names: Vec<String> = app
+        .tabs
+        .iter()
+        .map(|tab| clean(&tab.name()).into_owned())
+        .collect();
+    let dirty: Vec<bool> = app.tabs.iter().map(|tab| tab.doc.dirty()).collect();
+    let natural =
+        |index: usize| names[index].width().min(MAX_NAME) + 4 + 2 * usize::from(dirty[index]);
+    let arrows =
+        |first: usize, last: usize| 2 * usize::from(first > 0) + 2 * usize::from(last < count);
+    let room = width - 1;
+    let (mut first, mut last) = (active, active + 1);
+    let mut used = natural(active);
+    loop {
+        let mut grew = false;
+        if last < count && used + natural(last) + arrows(first, last + 1) <= room {
+            used += natural(last);
+            last += 1;
+            grew = true;
+        }
+        if first > 0 && used + natural(first - 1) + arrows(first - 1, last) <= room {
+            first -= 1;
+            used += natural(first);
+            grew = true;
+        }
+        if !grew {
+            break;
+        }
+    }
+    // When even the active tab does not fit, it alone is shown, clipped.
+    let compact = used + arrows(first, last) > room;
     let mut x = 1;
-    let slots = (width.saturating_sub(6) / 13).max(1);
-    let first = app.active.saturating_sub(slots - 1);
-    if first > 0 {
-        put(buffer, x, header, 2, "‹", palette.bar.patch(palette.accent));
-        hit(&mut app.hits, x, header, 2, Action::PrevTab);
+    if !compact && first > 0 {
+        put(buffer, x, y, 2, "‹ ", palette.bar.patch(palette.quiet));
+        hit(&mut app.hits, x, y, 2, Action::PrevTab);
         x += 2;
     }
-    let last = (first + slots).min(app.tabs.len());
-    let next_width = if last < app.tabs.len() { 2 } else { 0 };
-    let per_tab = ((width - x - next_width) / (last - first)).min(24);
     for index in first..last {
-        let tab = &app.tabs[index];
-        let close = if per_tab >= 6 { " × " } else { "×" };
-        let prefix = if per_tab >= 4 { " " } else { "" };
-        let text_room = per_tab - close.width() - prefix.len();
-        let dirty = if tab.doc.dirty() && text_room > 2 {
-            " ●"
+        let (style, close) = if index == active {
+            (
+                palette.base.patch(palette.accent),
+                palette.base.patch(palette.accent),
+            )
         } else {
-            ""
+            (
+                palette.bar.patch(palette.quiet),
+                palette.bar.patch(palette.quiet),
+            )
         };
-        let name = clipped(&clean(&tab.name()), text_room - dirty.width());
-        let style = if index == app.active {
-            palette.base.patch(palette.accent)
+        let dot = if dirty[index] { " ●" } else { "" };
+        let budget = if compact {
+            room.saturating_sub(4 + dot.width())
         } else {
-            palette.bar.patch(palette.quiet)
+            MAX_NAME
         };
-        let label = format!("{prefix}{name}{dirty}");
-        let drawn = put(buffer, x, header, per_tab, &label, style);
-        hit(&mut app.hits, x, header, drawn, Action::Tab(index));
+        let name = clipped(&names[index], budget);
+        let label = if name.is_empty() {
+            String::new()
+        } else {
+            format!(" {name}{dot}")
+        };
+        let drawn = put(buffer, x, y, width - x, &label, style);
+        hit(&mut app.hits, x, y, drawn, Action::Tab(index));
         x += drawn;
-        let drawn = put(
-            buffer,
-            x,
-            header,
-            close.width(),
-            close,
-            style.patch(palette.accent),
-        );
-        hit(&mut app.hits, x, header, drawn, Action::CloseTabAt(index));
+        let drawn = put(buffer, x, y, width - x, " × ", close);
+        hit(&mut app.hits, x, y, drawn.min(3), Action::CloseTabAt(index));
         x += drawn;
     }
-    if last < app.tabs.len() && x < width {
-        put(
-            buffer,
-            x,
-            header,
-            width - x,
-            " ›",
-            palette.bar.patch(palette.accent),
-        );
-        hit(
-            &mut app.hits,
-            x,
-            header,
-            (width - x).min(2),
-            Action::NextTab,
-        );
+    if !compact && last < count && x + 2 <= width {
+        put(buffer, x, y, 2, " ›", palette.bar.patch(palette.quiet));
+        hit(&mut app.hits, x, y, 2, Action::NextTab);
     }
 }
 
@@ -577,6 +725,8 @@ fn draw_minimap(
 
 fn draw_document(buffer: &mut Buffer, app: &mut App, palette: &Palette) -> Option<(u16, u16)> {
     let geo = app.geo;
+    let single_tab = app.tabs.len() == 1;
+    let dragging = app.dragging_scrollbar();
     let tab = &mut app.tabs[app.active];
     let (caret, caret_x) = tab.view.caret(&tab.doc);
     let rows = tab.view.rows(&tab.doc, geo.rows);
@@ -591,6 +741,16 @@ fn draw_document(buffer: &mut Buffer, app: &mut App, palette: &Palette) -> Optio
         Some(Overlay::Prompt(prompt)) if prompt.kind.search() => prompt.fields[0].text.as_str(),
         _ => "",
     };
+    // While Find is open, the selection is the current match and gets its own style.
+    let selection_ink = if !query.is_empty()
+        && selected.len() == query.chars().count()
+        && tab.doc.text().slice(selected.clone()) == query
+    {
+        palette.current_match
+    } else {
+        palette.selected
+    };
+    let unfilled = matches!(palette.colors, Colors::Mono | Colors::Basic);
     let syntax_enabled = app.config.syntax && !matches!(palette.colors, Colors::Mono);
     if let Some(last) = rows.last().filter(|_| syntax_enabled) {
         let path = tab.location.as_ref().map(|loc| loc.display.as_path());
@@ -624,17 +784,31 @@ fn draw_document(buffer: &mut Buffer, app: &mut App, palette: &Palette) -> Optio
                 palette.quiet
             };
             put(buffer, x, y, geo.gutter - x, &label, style.patch(ink));
+            if row == caret && unfilled && app.config.highlight_line && x > 0 {
+                put(buffer, 0, y, 1, "▸", style.patch(palette.accent));
+            }
         }
         let line = tab.view.line(&tab.doc, row.line);
         let left = if line.unwrapped() { horizontal } else { 0 };
         let right = left + geo.text_width();
         let end = line.end(row.part);
         let base_byte = tab.doc.text().char_to_byte(line.first());
-        let glyphs: Vec<_> = line
+        let mut remaining = line
             .glyphs_from(row.part, left)
-            .take_while(|glyph| glyph.x < right)
             .skip_while(|glyph| glyph.x + glyph.width <= left)
-            .collect();
+            .peekable();
+        let mut glyphs = Vec::new();
+        while let Some(glyph) = remaining.next_if(|glyph| glyph.x < right) {
+            glyphs.push(glyph);
+        }
+        // Without wrapping, muted ‹ and › show that a line continues off screen.
+        let clipped_end = line.unwrapped()
+            && (remaining.peek().is_some()
+                || glyphs
+                    .last()
+                    .is_some_and(|glyph| glyph.x + glyph.width > right));
+        let clipped_start =
+            line.unwrapped() && left > 0 && line.start(row.part) < line.end(row.part);
         let matches = match (glyphs.first(), glyphs.last()) {
             (Some(first), Some(last))
                 if !query.is_empty()
@@ -671,7 +845,7 @@ fn draw_document(buffer: &mut Buffer, app: &mut App, palette: &Palette) -> Optio
             }
             let mut ink = style;
             if let Some((_, color)) = syntax.peek().filter(|(range, _)| range.start <= glyph.byte) {
-                ink = ink.fg(palette.colors.syntax(*color, palette.light));
+                ink = ink.fg(palette.colors.syntax(*color));
             }
             if matches
                 .peek()
@@ -683,7 +857,7 @@ fn draw_document(buffer: &mut Buffer, app: &mut App, palette: &Palette) -> Optio
                 ink = ink.patch(palette.bracket);
             }
             if overlaps(&selected, &glyph.chars) {
-                ink = ink.patch(palette.selected);
+                ink = ink.patch(selection_ink);
             }
             let col = geo.gutter + glyph.x.saturating_sub(left);
             let available = glyph_end.min(right) - glyph.x.max(left);
@@ -705,19 +879,54 @@ fn draw_document(buffer: &mut Buffer, app: &mut App, palette: &Palette) -> Optio
                 );
             }
         }
+        if clipped_start && geo.gutter > 1 {
+            put(
+                buffer,
+                geo.gutter - 1,
+                y,
+                1,
+                "‹",
+                style.patch(palette.quiet),
+            );
+        }
+        if clipped_end {
+            put(
+                buffer,
+                geo.gutter + geo.text_width() - 1,
+                y,
+                1,
+                "›",
+                style.patch(palette.quiet),
+            );
+        }
         if row == caret && (left..right).contains(&caret_x) {
             cursor = Some(((geo.gutter + caret_x - left) as u16, y as u16));
         }
+    }
+    let blank = single_tab
+        && tab.location.is_none()
+        && !tab.doc.dirty()
+        && tab.doc.text().len_chars() == 0
+        && app.overlay.is_none();
+    if blank {
+        draw_empty_state(buffer, &mut app.hits, geo, palette);
     }
     if let Some(map) = tab.view.minimap(&tab.doc, geo, app.config.tab_size) {
         draw_minimap(buffer, geo, palette, map, visible);
     }
     if let Some(bar) = tab.view.scrollbar(&tab.doc, geo) {
         let columns = geo.scrollbar_columns();
+        // A quiet thumb on a thin track. It brightens to the accent while dragged.
+        // The hit area stays two columns wide.
         let (thumb, track) = if columns.len() == 2 {
-            ("██", " │")
+            (" █", " │")
         } else {
-            ("▐", "│")
+            ("█", "│")
+        };
+        let thumb_ink = if dragging {
+            palette.accent
+        } else {
+            palette.quiet
         };
         fill(
             buffer,
@@ -726,7 +935,7 @@ fn draw_document(buffer: &mut Buffer, app: &mut App, palette: &Palette) -> Optio
         );
         for row in 0..geo.rows {
             let (symbol, ink) = if (bar.start..bar.start + bar.length).contains(&row) {
-                (thumb, palette.accent)
+                (thumb, thumb_ink)
             } else {
                 (track, palette.quiet)
             };
@@ -741,6 +950,65 @@ fn draw_document(buffer: &mut Buffer, app: &mut App, palette: &Palette) -> Optio
         }
     }
     cursor
+}
+
+/// Two quiet lines on a blank first launch. They vanish with the first edit.
+fn draw_empty_state(buffer: &mut Buffer, hits: &mut Vec<Hit>, geo: Geometry, palette: &Palette) {
+    let width = geo.text_width();
+    if geo.rows < 5 || width < 36 {
+        return;
+    }
+    let y = geo.top + geo.rows / 2 - 1;
+    let intro = "Start typing, or open a file";
+    put(
+        buffer,
+        geo.gutter + (width - intro.width()) / 2,
+        y,
+        intro.width(),
+        intro,
+        palette.base.patch(palette.quiet),
+    );
+    let items = [
+        ("Ctrl+O ", "Open", Action::Open),
+        ("F10 ", "Menus", Action::FileMenu),
+        ("F1 ", "Help", Action::Help),
+    ];
+    let total = items
+        .iter()
+        .map(|(key, label, _)| key.len() + label.len())
+        .sum::<usize>()
+        + 3 * (items.len() - 1);
+    let mut x = geo.gutter + (width - total) / 2;
+    for (index, (key, label, action)) in items.into_iter().enumerate() {
+        if index > 0 {
+            x += put(
+                buffer,
+                x,
+                y + 1,
+                3,
+                " · ",
+                palette.base.patch(palette.quiet),
+            );
+        }
+        let start = x;
+        x += put(
+            buffer,
+            x,
+            y + 1,
+            key.len(),
+            key,
+            palette.base.patch(palette.accent),
+        );
+        x += put(
+            buffer,
+            x,
+            y + 1,
+            label.len(),
+            label,
+            palette.base.patch(palette.quiet),
+        );
+        hit(hits, start, y + 1, x - start, action);
+    }
 }
 
 fn footer_button(
@@ -766,125 +1034,170 @@ fn footer_button(
     width
 }
 
+/// The message with a glyph for its tone, so color is never the only signal.
+fn status_line(status: &Status, palette: &Palette) -> (String, Style) {
+    match status.tone {
+        Tone::Info => (status.text.clone(), palette.bar),
+        Tone::Success => (
+            format!("✓ {}", status.text),
+            palette.bar.patch(palette.accent),
+        ),
+        Tone::Warning => (
+            format!("! {}", status.text),
+            palette.bar.patch(palette.warning),
+        ),
+    }
+}
+
+/// The footer has two groups. Actions on the left give way to a status message;
+/// Quit and the file facts on the right stay put.
 fn draw_footer(buffer: &mut Buffer, app: &mut App, palette: &Palette) {
+    const GAP: usize = 3;
     let width = app.geo.width;
     let y = app.geo.height - 1;
     fill(buffer, rect(0, y, width, 1), palette.bar);
+    let x0 = usize::from(width > 4);
+    let status = app
+        .status
+        .as_ref()
+        .map(|status| status_line(status, palette));
+    if width < 24 || app.geo.height < 6 {
+        let (text, style) = status.unwrap_or_else(|| {
+            let text = if width >= 33 {
+                "Enlarge to 40×12 · Ctrl+Q quits"
+            } else if width >= 17 {
+                "Enlarge to 40×12"
+            } else {
+                "Too small"
+            };
+            (text.into(), palette.bar.patch(palette.quiet))
+        });
+        put(
+            buffer,
+            x0,
+            y,
+            width - x0,
+            &clipped(&clean(&text), width - x0),
+            style,
+        );
+        return;
+    }
     let tab = &mut app.tabs[app.active];
     let column = tab.view.column(&tab.doc);
     let tab = app.tab();
     let position = format!("Ln {}  Col {}", tab.doc.line(tab.doc.cursor()) + 1, column);
-    let mut right = if tab.doc.crlf {
+    let mut info = if tab.doc.crlf {
         format!("CRLF  {position}")
     } else {
         position.clone()
     };
     if tab.doc.bom {
-        right = format!("UTF-8 BOM  {right}");
+        info = format!("UTF-8 BOM  {info}");
     }
     if tab.read_only() {
-        right = format!("Read-only  {right}");
-    }
-    if right.width() + 2 > width {
-        right = if tab.read_only() && width >= 10 {
-            "Read-only".into()
-        } else {
-            position
-        };
-    }
-    let available = width.saturating_sub(right.width() + 1);
-    if right.width() <= width {
-        put(
-            buffer,
-            available,
-            y,
-            right.width(),
-            &right,
-            palette.bar.patch(palette.quiet),
-        );
+        info = format!("Read-only  {info}");
     }
     let actions = [
         ("Ctrl+S ", "Save", Action::Save),
         ("Ctrl+F ", "Find", Action::Find),
         ("F1 ", "Help", Action::Help),
     ];
-    let (quit_key, quit_label) = ("Ctrl+Q ", "Close");
-    let expanded_close_x = 1 + actions
-        .iter()
-        .map(|(key, label, _)| key.len() + label.len() + 3)
-        .sum::<usize>();
-    let show_shortcuts = expanded_close_x + quit_key.len() + quit_label.len() < available;
-    let close_key = if show_shortcuts { quit_key } else { "" };
-    let close_x = if show_shortcuts {
-        Some(expanded_close_x)
-    } else {
-        available
-            .checked_sub(quit_label.len() + 1)
-            .filter(|&x| x > 0)
-    };
-    if let Some(status) = &app.status {
-        let x = usize::from(width > 4);
-        let space = available.saturating_sub(x + 1);
-        // Long feedback takes the entire footer so the error stays actionable.
-        if status.width() > space {
-            fill(buffer, rect(0, y, width, 1), palette.bar);
-            let text = clipped(&clean(status), width.saturating_sub(x));
+    let quit = ("Ctrl+Q ", "Quit");
+    // Give up the least important pieces first: key names, Find, Help, Save.
+    let sets: [&[usize]; 4] = [&[0, 1, 2], &[0, 2], &[0], &[]];
+    let mut layout = None;
+    'fit: for info in [info.clone(), position.clone()] {
+        for set in sets {
+            for keys in [true, false] {
+                let inner = if keys { 3 } else { 2 };
+                let quit_width = quit.1.len() + if keys { quit.0.len() } else { 0 };
+                let left = set
+                    .iter()
+                    .map(|&i| actions[i].1.len() + if keys { actions[i].0.len() } else { 0 })
+                    .sum::<usize>()
+                    + inner * set.len().saturating_sub(1);
+                let needed = x0
+                    + left
+                    + if left > 0 { GAP } else { 0 }
+                    + quit_width
+                    + GAP
+                    + info.width()
+                    + 1;
+                if needed <= width {
+                    layout = Some((info, keys, set, inner));
+                    break 'fit;
+                }
+            }
+        }
+    }
+    let Some((info, keys, set, inner)) = layout else {
+        if let Some((text, style)) = status {
             put(
                 buffer,
-                x,
+                x0,
                 y,
-                width - x,
-                &text,
-                palette.bar.patch(palette.warning),
+                width - x0,
+                &clipped(&clean(&text), width - x0),
+                style,
             );
-        } else {
+        } else if position.width() < width {
+            let x = width - position.width() - 1;
             put(
                 buffer,
                 x,
                 y,
-                space,
-                status,
-                palette.bar.patch(palette.accent),
+                position.width(),
+                &position,
+                palette.bar.patch(palette.quiet),
             );
         }
-        if close_x.is_none_or(|close_x| x + status.width() + 2 > close_x) {
+        return;
+    };
+    let info_x = width - info.width() - 1;
+    let quit_key = if keys { quit.0 } else { "" };
+    let quit_x = info_x - GAP - quit_key.len() - quit.1.len();
+    if let Some((text, style)) = status {
+        let room = quit_x.saturating_sub(x0 + GAP);
+        if text.width() > room {
+            // A long message takes the whole footer so it stays readable.
+            put(
+                buffer,
+                x0,
+                y,
+                width - x0,
+                &clipped(&clean(&text), width - x0),
+                style,
+            );
             return;
         }
+        put(buffer, x0, y, room, &text, style);
     } else {
-        let gap = if show_shortcuts { 3 } else { 2 };
-        let end = close_x.map_or(available.saturating_sub(1), |close_x| {
-            close_x.saturating_sub(gap)
-        });
-        let mut x = 1;
-        let show_find = show_shortcuts
-            || end
-                >= x + actions
-                    .iter()
-                    .map(|(_, label, _)| label.len())
-                    .sum::<usize>()
-                    + gap * (actions.len() - 1);
-        for (key, label, action) in actions {
-            let key = if show_shortcuts { key } else { "" };
-            if action == Action::Find && !show_find {
-                continue;
+        let mut x = x0;
+        for (index, &(key, label, action)) in actions.iter().enumerate() {
+            if set.contains(&index) {
+                let key = if keys { key } else { "" };
+                x += footer_button(buffer, &mut app.hits, (x, y), key, label, action, palette)
+                    + inner;
             }
-            if x + key.len() + label.len() > end {
-                break;
-            }
-            x += footer_button(buffer, &mut app.hits, (x, y), key, label, action, palette) + gap;
         }
     }
-    if let Some(x) = close_x {
-        footer_button(
-            buffer,
-            &mut app.hits,
-            (x, y),
-            close_key,
-            quit_label,
-            Action::Quit,
-            palette,
-        );
-    }
+    footer_button(
+        buffer,
+        &mut app.hits,
+        (quit_x, y),
+        quit_key,
+        quit.1,
+        Action::Quit,
+        palette,
+    );
+    put(
+        buffer,
+        info_x,
+        y,
+        info.width(),
+        &info,
+        palette.bar.patch(palette.quiet),
+    );
 }
 
 struct Dialog<'a> {
@@ -924,30 +1237,62 @@ impl Dialog<'_> {
     }
 
     fn title(&mut self, title: &str) {
-        let width = usize::from(self.area.width);
-        let margin = usize::from(width > 2);
-        let available = width.saturating_sub(margin + if width > 14 { 6 } else { 0 });
-        self.text(margin, 0, &clipped(title, available), self.palette.accent);
-        if width > 14 {
-            self.text(width - 5, 0, "Esc", self.palette.quiet);
-            self.hit(width - 5, 0, 4, Action::CloseDialog);
-        }
+        self.title_aside(title, "");
     }
 
+    /// The title row: the title in accent, then an optional muted note such as a
+    /// match count, then Esc. Returns where the note starts.
+    fn title_aside(&mut self, title: &str, aside: &str) -> Option<usize> {
+        let width = usize::from(self.area.width);
+        let margin = usize::from(width > 2);
+        let esc = width > 14;
+        let right = if esc { width - 4 } else { width };
+        let aside_x = (!aside.is_empty() && esc && right >= aside.width() + 3 + margin + 8)
+            .then(|| right - 3 - aside.width());
+        if let Some(x) = aside_x {
+            self.text(x, 0, aside, self.palette.quiet);
+        }
+        let end = aside_x.map_or(right.saturating_sub(1), |x| x.saturating_sub(2));
+        self.text(
+            margin,
+            0,
+            &clipped(title, end.saturating_sub(margin)),
+            self.palette.accent,
+        );
+        if esc {
+            self.text(width - 4, 0, "Esc", self.palette.quiet);
+            self.hit(width - 5, 0, 5, Action::CloseDialog);
+        }
+        aside_x
+    }
+
+    /// One row of buttons. Only the focused button is filled; the default button,
+    /// which Enter activates from a field, is bold accent text.
     fn buttons(
         &mut self,
         y: usize,
         labels: &[&str],
         focus: Option<usize>,
+        default: Option<usize>,
         action: impl Fn(usize) -> Action,
     ) {
         let width = usize::from(self.area.width);
         let room = width.saturating_sub(1);
         let total: usize = labels.iter().map(|label| label.width() + 3).sum();
+        let style = |index| {
+            if focus == Some(index) {
+                self.palette.selected
+            } else if default == Some(index) {
+                self.palette.field.patch(self.palette.accent)
+            } else {
+                self.palette.field
+            }
+        };
         let mut x = 1;
         if total > room && room < labels.len() * 5 {
-            let index = focus.unwrap_or(0).min(labels.len() - 1);
-            let used = self.text(x, y, &clipped(labels[index], room), self.palette.selected);
+            let index = focus.or(default).unwrap_or(0).min(labels.len() - 1);
+            let style = style(index);
+            let used = self.text(x, y, &clipped(labels[index], room), style);
             self.hit(x, y, used, action(index));
             return;
         }
@@ -958,14 +1303,23 @@ impl Dialog<'_> {
                 label.width() + 3
             };
             let label = format!(" {} ", clipped(label, allowance.saturating_sub(3)));
-            let style = if focus == Some(index) {
-                self.palette.selected
-            } else {
-                self.palette.field.patch(self.palette.accent)
-            };
+            let style = style(index);
             let used = self.text(x, y, &label, style);
             self.hit(x, y, used, action(index));
             x += used + 1;
+        }
+    }
+
+    /// The last row: an error, a neutral note, or a hint.
+    fn hint(&mut self, y: usize, error: Option<&str>, note: Option<&str>, hint: &str) {
+        let width = usize::from(self.area.width);
+        let (text, style) = match (error, note) {
+            (Some(error), _) => (format!("! {error}"), self.palette.warning),
+            (None, Some(note)) => (note.to_owned(), self.palette.quiet),
+            (None, None) => (hint.to_owned(), self.palette.quiet),
+        };
+        if !text.is_empty() {
+            self.text(1, y, &clipped(&text, width.saturating_sub(2)), style);
         }
     }
 
@@ -977,10 +1331,24 @@ impl Dialog<'_> {
         field: &Field,
         active: bool,
     ) -> Option<(u16, u16)> {
-        let width = usize::from(self.area.width).saturating_sub(x + 1);
-        if width == 0 {
+        let boxed = usize::from(self.area.width).saturating_sub(x + 1);
+        if boxed == 0 {
             return None;
         }
+        // The field box lines up with button chips; its text starts one cell in, like
+        // their labels.
+        let pad = usize::from(boxed > 4);
+        fill(
+            self.buffer,
+            rect(
+                usize::from(self.area.x) + x,
+                usize::from(self.area.y) + y,
+                boxed,
+                1,
+            ),
+            self.palette.field,
+        );
+        let (x, width) = (x + pad, boxed - pad);
         let abs_x = usize::from(self.area.x) + x;
         let abs_y = usize::from(self.area.y) + y;
         let mut first = field.cursor;
@@ -1025,16 +1393,20 @@ impl Dialog<'_> {
         let count = fields.len();
         let width = usize::from(self.area.width);
         let button_focus = prompt.focus.checked_sub(count);
+        let default = button_focus
+            .is_none()
+            .then_some(prompt.kind.default_button());
         if height == 1 {
             if prompt.focus < count {
                 return self.field(prompt.focus, 0, 0, &prompt.fields[prompt.focus], true);
             }
-            self.buttons(0, prompt.kind.buttons(), button_focus, Action::Submit);
+            self.buttons(0, prompt.kind.buttons(), button_focus, None, Action::Submit);
             return None;
         }
-        self.title(prompt.kind.title());
+        self.title_aside(prompt.kind.title(), prompt.count.as_deref().unwrap_or(""));
         let can_show_fields = height > count;
-        let labels = if width > 24 {
+        // A single field is described by the title, so only Replace shows labels.
+        let field_x = if count > 1 && width > 24 {
             fields.iter().map(|label| label.width()).max().unwrap_or(0) + 3
         } else {
             1
@@ -1048,13 +1420,13 @@ impl Dialog<'_> {
                 break;
             }
             let y = if can_show_fields { index + 1 } else { 1 };
-            if labels > 1 {
+            if field_x > 1 {
                 self.text(1, y, label, self.palette.quiet);
             }
             cursor = cursor.or(self.field(
                 index,
                 y,
-                labels,
+                field_x,
                 &prompt.fields[index],
                 index == prompt.focus,
             ));
@@ -1063,31 +1435,27 @@ impl Dialog<'_> {
             self.buttons(
                 (count + 1).min(height - 1),
                 prompt.kind.buttons(),
-                button_focus.or(Some(0)),
+                button_focus,
+                default,
                 Action::Submit,
             );
         }
-        if let Some(error) = &prompt.error {
-            let y = (count + 2).min(height - 1);
-            if height > count + 2 {
-                self.text(
-                    1,
-                    y,
-                    &clipped(error, width.saturating_sub(2)),
-                    self.palette.warning,
-                );
-            } else if height > 2 && button_focus.is_none() {
+        if height > count + 2 {
+            self.hint(
+                count + 2,
+                prompt.error.as_deref(),
+                prompt.note.as_deref(),
+                prompt.kind.hint(),
+            );
+        } else if let Some(error) = prompt.error.as_deref().filter(|_| height > 2) {
+            if button_focus.is_none() {
+                let y = (count + 2).min(height - 1);
                 fill(
                     self.buffer,
                     rect(self.area.x.into(), usize::from(self.area.y) + y, width, 1),
                     self.palette.panel,
                 );
-                self.text(
-                    1,
-                    y,
-                    &clipped(error, width.saturating_sub(2)),
-                    self.palette.warning,
-                );
+                self.hint(y, Some(error), None, "");
             }
         }
         cursor
@@ -1109,10 +1477,7 @@ impl Dialog<'_> {
         let visible = completion.visible_choices(height.saturating_sub(reserved));
 
         self.title(prompt.kind.title());
-        let field_x = if width > 24 { 7 } else { 1 };
-        if field_x > 1 {
-            self.text(1, 1, "Path", self.palette.quiet);
-        }
+        let field_x = 1;
         let cursor = self.field(0, 1, field_x, &prompt.fields[0], !button_focused);
         let mut y = 2;
         for index in visible.clone() {
@@ -1135,25 +1500,29 @@ impl Dialog<'_> {
                 ),
                 style,
             );
-            self.text(field_x, y, &clipped(name, room), style);
+            self.text(
+                field_x + 1,
+                y,
+                &clipped(name, room.saturating_sub(2)),
+                style,
+            );
             self.hit(field_x, y, room, Action::CompletePath(index));
             y += 1;
         }
         if y < height {
-            self.buttons(y, prompt.kind.buttons(), Some(0), Action::Submit);
+            let focus = button_focused.then_some(0);
+            self.buttons(y, prompt.kind.buttons(), focus, Some(0), Action::Submit);
             y += 1;
         }
         if y < height {
-            let (hint, ink) = match &prompt.error {
-                Some(error) => (error.as_str(), self.palette.warning),
+            let hint = match &prompt.error {
+                Some(_) => "",
                 None if !visible.is_empty() && completion.selected.is_some() && !button_focused => {
-                    ("↑↓ Navigate   Tab/Enter Complete", self.palette.quiet)
+                    "↑↓ Navigate   Tab/Enter Complete"
                 }
-                None if !visible.is_empty() => ("↑↓ Navigate   Tab Complete", self.palette.quiet),
-                None if prompt.fields[0].text.is_empty() => {
-                    ("Type / to browse from root", self.palette.quiet)
-                }
-                None => ("Enter to submit the path", self.palette.quiet),
+                None if !visible.is_empty() => "↑↓ Navigate   Tab Complete",
+                None if prompt.fields[0].text.is_empty() => "Type / to browse from root",
+                None => "Enter to submit the path",
             };
             let total = completion.choices.len();
             let count = if prompt.error.is_none() && !visible.is_empty() && visible.len() < total {
@@ -1161,27 +1530,295 @@ impl Dialog<'_> {
             } else {
                 String::new()
             };
-            let mut room = width.saturating_sub(2);
-            if !count.is_empty() && count.width() + 2 < room {
+            if !count.is_empty() && count.width() + 4 < width {
                 self.text(width - count.width() - 1, y, &count, self.palette.quiet);
-                room -= count.width() + 2;
             }
-            self.text(1, y, &clipped(hint, room), ink);
+            let room = if count.is_empty() {
+                width
+            } else {
+                width.saturating_sub(count.width() + 2)
+            };
+            let saved = self.area.width;
+            self.area.width = room as u16;
+            self.hint(y, prompt.error.as_deref(), None, hint);
+            self.area.width = saved;
         }
         cursor
     }
 }
 
-fn panel(area: Rect, width: usize, height: usize, below: bool) -> Rect {
-    let w = width.min(usize::from(area.width).saturating_sub(2).max(1));
-    let h = height.min(usize::from(area.height).saturating_sub(2).max(1));
-    let x = (usize::from(area.width) - w) / 2;
-    let y = if below {
-        usize::from(area.height).saturating_sub(h + 2)
+/// Dialog widths: S for decisions, M for tool panels, L for reference dialogs.
+const DIALOG_S: usize = 48;
+const DIALOG_M: usize = 64;
+const DIALOG_L: usize = 76;
+
+#[derive(Clone, Copy)]
+enum Place {
+    /// Tool panels rest on the footer, so no document row shows beneath them.
+    Docked,
+    /// Decisions and reference dialogs centre in the document area.
+    Centered,
+}
+
+/// Lays a dialog out between `top` (the first document row) and the footer. It moves
+/// up over the header only when the document area is too short for it.
+fn panel(area: Rect, top: usize, width: usize, height: usize, place: Place) -> Rect {
+    let area_width = usize::from(area.width);
+    let area_height = usize::from(area.height);
+    let bottom = area_height - usize::from(area_height > 1);
+    let w = if area_width >= width + 4 {
+        width
+    } else if area_width >= 44 {
+        area_width - 4
     } else {
-        (usize::from(area.height) - h) / 2
+        area_width
+    };
+    let h = height.min(bottom.max(1));
+    let top = top.min(bottom.saturating_sub(h));
+    let x = (area_width - w) / 2;
+    let y = match place {
+        Place::Docked => bottom.saturating_sub(h),
+        Place::Centered => top + (bottom.saturating_sub(top + h)) / 2,
     };
     rect(x, y, w, h)
+}
+
+fn toggle_state(action: Action, config: &crate::config::Config) -> Option<bool> {
+    match action {
+        Action::Numbers => Some(config.line_numbers),
+        Action::Wrap => Some(config.word_wrap),
+        Action::Mouse => Some(config.mouse),
+        Action::Syntax => Some(config.syntax),
+        Action::Minimap => Some(config.minimap),
+        _ => None,
+    }
+}
+
+/// Content width: padding, an optional check column, the label, and the shortcut.
+fn menu_width(kind: Menu, config: &crate::config::Config) -> usize {
+    let entries = kind.entries();
+    let checks = entries
+        .iter()
+        .any(|&(_, _, action)| toggle_state(action, config).is_some());
+    let label = entries
+        .iter()
+        .map(|(label, ..)| label.width())
+        .max()
+        .unwrap_or(0)
+        + 2 * usize::from(checks);
+    let key = entries
+        .iter()
+        .map(|(_, key, _)| key.width())
+        .max()
+        .unwrap_or(0);
+    1 + label + if key > 0 { 4 + key } else { 0 } + 1
+}
+
+/// The pending confirmation's title, the files it concerns, and its buttons.
+fn confirmation(app: &App, pending: Pending) -> (String, Option<String>, [&'static str; 3]) {
+    let dirty: Vec<String> = app
+        .tabs
+        .iter()
+        .filter(|tab| tab.doc.dirty())
+        .map(|tab| clean(&tab.name()).into_owned())
+        .collect();
+    match pending {
+        Pending::Close(index) => (
+            format!("Save changes to {}?", clean(&app.tabs[index].name())),
+            None,
+            ["Save", "Discard", "Cancel"],
+        ),
+        Pending::Quit if dirty.len() > 1 => (
+            format!("Save changes in {} tabs?", dirty.len()),
+            Some(dirty.join(", ")),
+            ["Save all", "Discard all", "Cancel"],
+        ),
+        _ => (
+            format!(
+                "Save changes to {}?",
+                dirty.first().map_or("this file", String::as_str)
+            ),
+            None,
+            ["Save", "Discard", "Cancel"],
+        ),
+    }
+}
+
+fn buttons_width(labels: &[&str]) -> usize {
+    labels.iter().map(|label| label.width() + 3).sum::<usize>() + 1
+}
+
+#[derive(Clone, Copy)]
+enum HelpRow {
+    Heading(&'static str),
+    Entry(&'static str, &'static str),
+    Gap,
+}
+
+type HelpGroup = (&'static str, &'static [(&'static str, &'static str)]);
+
+fn help_rows(groups: &[HelpGroup]) -> Vec<HelpRow> {
+    let mut rows = Vec::new();
+    for (index, &(heading, entries)) in groups.iter().enumerate() {
+        if index > 0 {
+            rows.push(HelpRow::Gap);
+        }
+        rows.push(HelpRow::Heading(heading));
+        rows.extend(
+            entries
+                .iter()
+                .map(|&(key, meaning)| HelpRow::Entry(key, meaning)),
+        );
+    }
+    rows
+}
+
+/// Key column and description widths for a set of groups.
+fn help_widths(groups: &[HelpGroup]) -> (usize, usize) {
+    let entries = || groups.iter().flat_map(|(_, entries)| entries.iter());
+    let key = entries().map(|(key, _)| key.width()).max().unwrap_or(0);
+    let meaning = entries()
+        .map(|(_, meaning)| meaning.width())
+        .max()
+        .unwrap_or(0);
+    (key, meaning)
+}
+
+/// Splits the groups into two columns of similar height.
+fn help_split() -> usize {
+    (1..HELP.len())
+        .min_by_key(|&split| {
+            help_rows(&HELP[..split])
+                .len()
+                .max(help_rows(&HELP[split..]).len())
+        })
+        .unwrap_or(1)
+}
+
+fn help_column_width(groups: &[HelpGroup]) -> usize {
+    let (key, meaning) = help_widths(groups);
+    key + 2 + meaning
+}
+
+/// Width and rows of the two-column layout.
+fn help_two_columns() -> (usize, usize) {
+    let split = help_split();
+    let width = 1 + help_column_width(&HELP[..split]) + 3 + help_column_width(&HELP[split..]) + 1;
+    let rows = help_rows(&HELP[..split])
+        .len()
+        .max(help_rows(&HELP[split..]).len());
+    (width, rows)
+}
+
+fn draw_help(dialog: &mut Dialog<'_>, offset: &mut usize) {
+    let width = usize::from(dialog.area.width);
+    let height = usize::from(dialog.area.height);
+    let palette = dialog.palette;
+    let (two_width, _) = help_two_columns();
+    let columns: Vec<(Vec<HelpRow>, usize, usize)> = if width >= two_width {
+        let split = help_split();
+        let left = help_column_width(&HELP[..split]);
+        [(&HELP[..split], 1), (&HELP[split..], 1 + left + 3)]
+            .into_iter()
+            .map(|(groups, x)| (help_rows(groups), x, help_widths(groups).0 + 2))
+            .collect()
+    } else {
+        let (key, meaning) = help_widths(HELP);
+        let key_column = key + 2;
+        // Each key sits above its description once the two no longer fit side by side.
+        let stacked = width < 1 + key_column + meaning + 1;
+        let mut rows = Vec::new();
+        for row in help_rows(HELP) {
+            match row {
+                HelpRow::Entry(key, meaning) if stacked => {
+                    rows.push(HelpRow::Entry(key, ""));
+                    rows.push(HelpRow::Entry("", meaning));
+                }
+                row => rows.push(row),
+            }
+        }
+        vec![(rows, 1, if stacked { 0 } else { key_column })]
+    };
+    let total = columns
+        .iter()
+        .map(|(rows, ..)| rows.len())
+        .max()
+        .unwrap_or(0);
+    let mut visible = height.saturating_sub(1);
+    if visible < total && height > 2 {
+        visible -= 1;
+    }
+    *offset = (*offset).min(total.saturating_sub(visible.max(1)));
+    dialog.title("Keyboard & mouse");
+    for (rows, x, key_column) in &columns {
+        for (row, item) in rows.iter().skip(*offset).take(visible).enumerate() {
+            let y = row + 1;
+            match *item {
+                HelpRow::Heading(text) => {
+                    dialog.text(*x, y, text, palette.quiet);
+                }
+                HelpRow::Entry(key, meaning) if *key_column == 0 => {
+                    if meaning.is_empty() {
+                        dialog.text(
+                            x + 2,
+                            y,
+                            &clipped(key, width.saturating_sub(x + 3)),
+                            palette.accent,
+                        );
+                    } else {
+                        dialog.text(
+                            x + 4,
+                            y,
+                            &clipped(meaning, width.saturating_sub(x + 5)),
+                            Style::default(),
+                        );
+                    }
+                }
+                HelpRow::Entry(key, meaning) => {
+                    dialog.text(*x, y, &clipped(key, key_column - 2), palette.accent);
+                    let start = x + key_column;
+                    dialog.text(
+                        start,
+                        y,
+                        &clipped(meaning, width.saturating_sub(start + 1)),
+                        Style::default(),
+                    );
+                }
+                HelpRow::Gap => {}
+            }
+        }
+    }
+    if visible < total && height > 2 {
+        let y = height - 1;
+        dialog.text(1, y, "↑ Earlier   ↓ More", palette.quiet);
+        dialog.hit(1, y, 9, Action::HelpUp);
+        dialog.hit(12, y, 6, Action::HelpDown);
+    }
+}
+
+/// Mutes everything outside a modal dialog so the dialog is clearly in front.
+fn dim_backdrop(buffer: &mut Buffer, area: Rect, bounds: Rect, palette: &Palette) {
+    for y in area.top()..area.bottom() {
+        for x in area.left()..area.right() {
+            if bounds.contains((x, y).into()) {
+                continue;
+            }
+            let Some(cell) = buffer.cell_mut((x, y)) else {
+                continue;
+            };
+            match (palette.colors, cell.fg, cell.bg) {
+                (Colors::Mono | Colors::Basic, ..) => {
+                    cell.modifier.insert(Modifier::DIM);
+                }
+                (Colors::True, Color::Rgb(r, g, b), Color::Rgb(br, bg, bb)) => {
+                    let mix = |a: u8, b: u8| ((u16::from(a) + u16::from(b) * 2) / 3) as u8;
+                    cell.fg = Color::Rgb(mix(r, br), mix(g, bg), mix(b, bb));
+                }
+                _ => cell.fg = palette.muted,
+            }
+            cell.modifier.remove(Modifier::BOLD);
+        }
+    }
 }
 
 fn draw_overlay(
@@ -1190,34 +1827,82 @@ fn draw_overlay(
     palette: &Palette,
     area: Rect,
 ) -> Option<(u16, u16)> {
+    // Without a fill, a quiet border separates dialogs from the document.
+    let bordered = matches!(palette.colors, Colors::Mono | Colors::Basic);
+    let edge = 2 * usize::from(bordered);
+    let top = app.geo.top;
+    let area_width = usize::from(area.width);
+    // Scrollable dialogs stay inside the document area unless it is very short.
+    let room = usize::from(area.height).saturating_sub(top + 1).max(10);
+    let confirm = match app.overlay.as_ref()? {
+        Overlay::Confirm { pending, .. } => Some(confirmation(app, *pending)),
+        _ => None,
+    };
+    let menu_x = |action: Action, width: usize, hits: &[Hit]| {
+        let title = hits
+            .iter()
+            .find(|hit| hit.action == action)
+            .or_else(|| hits.iter().find(|hit| hit.action == Action::FileMenu))
+            .map(|hit| hit.area);
+        let x = title.map_or(area_width.saturating_sub(width), |title| {
+            let (left, right) = (usize::from(title.x), usize::from(title.right()));
+            if left + width <= area_width {
+                left
+            } else {
+                right.saturating_sub(width)
+            }
+        });
+        x.min(area_width.saturating_sub(width))
+    };
     let overlay = app.overlay.as_mut()?;
     let bounds = match overlay {
-        Overlay::Prompt(prompt) => match &prompt.completion {
-            Some(completion) => {
-                let mut bounds = panel(area, 66, 4 + PATH_SUGGESTION_ROWS, true);
-                bounds.height = bounds
-                    .height
-                    .min((4 + completion.choices.len().min(PATH_SUGGESTION_ROWS)) as u16);
-                bounds
-            }
-            None => panel(area, 66, prompt.kind.fields().len() + 3, true),
-        },
-        Overlay::Appearance(_) => panel(area, 76, if area.width < 68 { 21 } else { 15 }, false),
-        Overlay::Confirm { .. } => panel(area, 47, 3, false),
-        Overlay::Help { .. } => panel(area, 70, HELP.len() + 2, false),
+        Overlay::Prompt(prompt) => {
+            let rows = match &prompt.completion {
+                Some(completion) => 4 + completion.choices.len().min(PATH_SUGGESTION_ROWS),
+                None => prompt.kind.fields().len() + 3,
+            };
+            panel(area, top, DIALOG_M + edge, rows + edge, Place::Docked)
+        }
+        Overlay::Appearance(_) => {
+            let rows = if area.width < 68 { 19 } else { 12 };
+            panel(
+                area,
+                top,
+                DIALOG_L + edge,
+                (rows + edge).min(room),
+                Place::Centered,
+            )
+        }
+        Overlay::Confirm { .. } => {
+            let (_, names, labels) = confirm.as_ref().expect("confirmation");
+            let width = panel(area, top, DIALOG_S + edge, 1, Place::Centered).width;
+            let stacked = buttons_width(labels) + edge > usize::from(width);
+            let rows = 1 + usize::from(names.is_some()) + if stacked { 3 } else { 2 };
+            panel(area, top, DIALOG_S + edge, rows + edge, Place::Centered)
+        }
+        Overlay::Help { .. } => {
+            let (two_width, two_rows) = help_two_columns();
+            let (width, rows) = if area_width >= two_width + edge + 4 {
+                (two_width, two_rows)
+            } else {
+                (DIALOG_L, help_rows(HELP).len())
+            };
+            panel(
+                area,
+                top,
+                width + edge,
+                (rows + 1 + edge).min(room),
+                Place::Centered,
+            )
+        }
         Overlay::Menu { kind, .. } => {
-            let width = usize::from(area.width).min(32);
+            let width = (menu_width(*kind, &app.config) + edge).min(area_width);
             let action = match kind {
                 Menu::File => Action::FileMenu,
                 Menu::Edit => Action::EditMenu,
                 Menu::View => Action::ViewMenu,
             };
-            let x = app
-                .hits
-                .iter()
-                .find(|h| h.action == action)
-                .map_or(0, |h| usize::from(h.area.x))
-                .min(usize::from(area.width) - width);
+            let x = menu_x(action, width, &app.hits);
             let y = app
                 .geo
                 .header
@@ -1226,17 +1911,29 @@ fn draw_overlay(
                 x,
                 y,
                 width,
-                kind.entries().len().min(usize::from(area.height) - y),
+                (kind.entries().len() + edge).min(usize::from(area.height) - y),
             )
         }
     };
     app.overlay_area = Some(bounds);
     app.hits.retain(|hit| !bounds.intersects(hit.area));
+    if matches!(
+        overlay,
+        Overlay::Confirm { .. } | Overlay::Help { .. } | Overlay::Appearance(_)
+    ) {
+        dim_backdrop(buffer, area, bounds, palette);
+    }
     fill(buffer, bounds, palette.panel);
+    let mut inner = bounds;
+    if bordered && bounds.width >= 4 && bounds.height >= 3 {
+        let frame = Block::bordered().border_style(palette.panel.patch(palette.quiet));
+        inner = frame.inner(bounds);
+        frame.render(bounds, buffer);
+    }
     let mut dialog = Dialog {
         buffer,
         hits: &mut app.hits,
-        area: bounds,
+        area: inner,
         palette,
     };
     match overlay {
@@ -1245,22 +1942,46 @@ fn draw_overlay(
         }
         Overlay::Prompt(prompt) => return dialog.prompt(prompt),
         Overlay::Appearance(editor) => appearance::draw(&mut dialog, editor),
-        Overlay::Confirm { pending, index } => {
-            let count = app.tabs.iter().filter(|tab| tab.doc.dirty()).count();
-            let title = match *pending {
-                Pending::Close(tab) => format!("Save changes to {}?", app.tabs[tab].name()),
-                Pending::Quit if count > 1 => format!("Save changes in {count} tabs?"),
-                _ => "Save unsaved changes?".into(),
-            };
-            if bounds.height > 1 {
+        Overlay::Confirm { index, .. } => {
+            let (title, names, labels) = confirm.expect("confirmation");
+            let width = usize::from(inner.width);
+            let height = usize::from(inner.height);
+            if height > 1 {
                 dialog.title(&title);
             }
-            dialog.buttons(
-                usize::from(bounds.height.saturating_sub(1)),
-                &["Save", "Discard", "Cancel"],
-                Some(*index),
-                Action::Confirm,
-            );
+            let mut y = usize::from(height > 1);
+            if let Some(names) = names.filter(|_| height >= 4) {
+                dialog.text(
+                    1,
+                    y,
+                    &clipped(&names, width.saturating_sub(2)),
+                    palette.quiet,
+                );
+                y += 1;
+            }
+            if buttons_width(&labels) <= width {
+                dialog.buttons(height - 1, &labels, Some(*index), None, Action::Confirm);
+            } else if height.saturating_sub(y) >= labels.len() {
+                // Stacked rather than shortened: a destructive label stays whole.
+                let rows = height - labels.len();
+                for (row, label) in labels.iter().enumerate() {
+                    let style = if row == *index {
+                        palette.selected
+                    } else {
+                        palette.field
+                    };
+                    let used = dialog.text(1, rows + row, &format!(" {label} "), style);
+                    dialog.hit(1, rows + row, used, Action::Confirm(row));
+                }
+            } else {
+                let used = dialog.text(
+                    1,
+                    height - 1,
+                    &format!(" {} ", labels[*index]),
+                    palette.selected,
+                );
+                dialog.hit(1, height - 1, used, Action::Confirm(*index));
+            }
         }
         Overlay::Menu {
             kind,
@@ -1268,17 +1989,20 @@ fn draw_overlay(
             offset,
         } => {
             let entries = kind.entries();
-            let height = usize::from(bounds.height).max(1);
+            let height = usize::from(inner.height).max(1);
+            let width = usize::from(inner.width);
             if *index < *offset {
                 *offset = *index;
             }
             if *index >= *offset + height {
                 *offset = *index + 1 - height;
             }
+            let checks = entries
+                .iter()
+                .any(|&(_, _, action)| toggle_state(action, &app.config).is_some());
             for (row, &(label, shortcut, action)) in
                 entries.iter().skip(*offset).take(height).enumerate()
             {
-                let width = usize::from(bounds.width);
                 let selected = *index == row + *offset;
                 let style = if selected {
                     palette.selected
@@ -1288,27 +2012,26 @@ fn draw_overlay(
                 if selected {
                     fill(
                         dialog.buffer,
-                        rect(bounds.x.into(), usize::from(bounds.y) + row, width, 1),
+                        rect(inner.x.into(), usize::from(inner.y) + row, width, 1),
                         palette.panel.patch(style),
                     );
                 }
-                let indicator = match action {
-                    Action::Numbers => Some(app.config.line_numbers),
-                    Action::Wrap => Some(app.config.word_wrap),
-                    Action::Mouse => Some(app.config.mouse),
-                    Action::Syntax => Some(app.config.syntax),
-                    Action::Minimap => Some(app.config.minimap),
-                    _ => None,
+                let mut x = 1;
+                if checks {
+                    if toggle_state(action, &app.config) == Some(true) {
+                        dialog.text(x, row, "✓", if selected { style } else { palette.accent });
+                    }
+                    x += 2;
+                }
+                let key = if width >= x + label.width() + shortcut.width() + 3 {
+                    shortcut
+                } else {
+                    ""
                 };
-                let label = indicator.map_or_else(
-                    || label.to_owned(),
-                    |on| format!("{label}  {}", if on { "On" } else { "Off" }),
-                );
-                let key = if width > 23 { shortcut } else { "" };
                 dialog.text(
-                    1,
+                    x,
                     row,
-                    &clipped(&label, width.saturating_sub(key.len() + 3)),
+                    &clipped(label, width.saturating_sub(x + key.len() + 2)),
                     style,
                 );
                 if !key.is_empty() {
@@ -1322,36 +2045,7 @@ fn draw_overlay(
                 dialog.hit(0, row, width, action);
             }
         }
-        Overlay::Help { offset } => {
-            dialog.title("Keyboard & mouse");
-            let width = usize::from(bounds.width);
-            let height = usize::from(bounds.height);
-            let visible = height.saturating_sub(2);
-            *offset = (*offset).min(HELP.len().saturating_sub(visible.max(1)));
-            for (row, &(key, meaning)) in HELP.iter().skip(*offset).take(visible).enumerate() {
-                if width >= 52 {
-                    dialog.text(1, row + 1, key, palette.accent);
-                    dialog.text(24, row + 1, &clipped(meaning, width - 25), Style::default());
-                } else {
-                    let key_width = key.width().min(width.saturating_sub(2) / 2);
-                    let left = clipped(key, key_width);
-                    dialog.text(1, row + 1, &left, palette.accent);
-                    let start = key_width + 3;
-                    dialog.text(
-                        start,
-                        row + 1,
-                        &clipped(meaning, width.saturating_sub(start + 1)),
-                        Style::default(),
-                    );
-                }
-            }
-            if visible < HELP.len() && height > 1 {
-                let y = height - 1;
-                dialog.text(1, y, "↑ Earlier   ↓ More", palette.quiet);
-                dialog.hit(1, y, 9, Action::HelpUp);
-                dialog.hit(12, y, 6, Action::HelpDown);
-            }
-        }
+        Overlay::Help { offset } => draw_help(&mut dialog, offset),
     }
     None
 }
@@ -1392,7 +2086,7 @@ mod tests {
 
     #[test]
     fn mascot_fits_above_the_document_and_tabs_at_the_header_breakpoint() {
-        for (width, height, header) in [(48, 12, 1), (55, 9, 1), (55, 10, 3), (84, 19, 3)] {
+        for (width, height, header) in [(48, 24, 1), (55, 23, 1), (55, 24, 3), (84, 30, 3)] {
             let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
             let mut app = crate::app::tests::app(Vec::new());
             app.config.theme = Theme::Mono;
@@ -1425,10 +2119,11 @@ mod tests {
                 assert!(filename_x > sprite_end);
             }
             if width == 84 {
-                assert_eq!(filename_x, 37);
+                // The title is left-aligned after the mascot rather than centred.
+                assert_eq!(filename_x, 18);
                 app.key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
                 terminal.draw(|frame| render(frame, &mut app)).unwrap();
-                let dirty = &terminal.backend().buffer()[(45, title_row)];
+                let dirty = &terminal.backend().buffer()[(27, title_row)];
                 assert_eq!(dirty.symbol(), "●");
                 assert!(dirty.modifier.contains(Modifier::REVERSED));
             }
@@ -1465,7 +2160,7 @@ mod tests {
         let path = directory.path().join("service.toml");
         let mut app = crate::app::tests::app(vec![path]);
         app.config.theme = Theme::Mono;
-        let mut terminal = Terminal::new(TestBackend::new(55, 10)).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(55, 24)).unwrap();
         terminal.draw(|frame| render(frame, &mut app)).unwrap();
         let buffer = terminal.backend().buffer();
         let title: String = (0..55).map(|x| buffer[(x, 1)].symbol()).collect();
@@ -1605,6 +2300,125 @@ mod tests {
                     editor.focus
                 );
                 app.key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+            }
+        }
+    }
+
+    #[test]
+    fn every_palette_keeps_its_signals_apart() {
+        // CIE76 color difference: about 2.3 is just noticeable, 30 is clearly distinct.
+        let lab = |color: Option<Color>| {
+            let Some(Color::Rgb(r, g, b)) = color else {
+                panic!("expected an RGB color, got {color:?}");
+            };
+            let linear = |v: u8| {
+                let v = f64::from(v) / 255.0;
+                if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            let (r, g, b) = (linear(r), linear(g), linear(b));
+            let x = (0.4124 * r + 0.3576 * g + 0.1805 * b) / 0.95047;
+            let y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            let z = (0.0193 * r + 0.1192 * g + 0.9505 * b) / 1.08883;
+            let f = |t: f64| {
+                if t > 0.008856 {
+                    t.cbrt()
+                } else {
+                    7.787 * t + 16.0 / 116.0
+                }
+            };
+            [
+                116.0 * f(y) - 16.0,
+                500.0 * (f(x) - f(y)),
+                200.0 * (f(y) - f(z)),
+            ]
+        };
+        let distance = |a: Option<Color>, b: Option<Color>| {
+            let (a, b) = (lab(a), lab(b));
+            (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f64>().sqrt()
+        };
+        for theme in [Theme::Dark, Theme::Light] {
+            for accent in [
+                Accent::Teal,
+                Accent::Blue,
+                Accent::Violet,
+                Accent::Amber,
+                Accent::Rose,
+            ] {
+                let palette = Palette::with_colors(theme, accent, Colors::True);
+                let case = format!("{theme:?} {accent:?}");
+                assert!(
+                    distance(palette.accent.fg, palette.warning.fg) > 30.0,
+                    "{case}"
+                );
+                assert!(
+                    distance(palette.modified.fg, palette.warning.fg) > 30.0,
+                    "{case}"
+                );
+                assert!(
+                    distance(palette.current_match.bg, palette.matched.bg) > 30.0,
+                    "{case}"
+                );
+                assert!(
+                    distance(palette.current_match.bg, palette.selected.bg) > 30.0,
+                    "{case}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn dialogs_stay_below_the_header() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("notes.txt");
+        std::fs::write(&path, "one\ntwo\n").unwrap();
+        for (width, height) in [(80, 24), (120, 40), (60, 20)] {
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+            let mut app = crate::app::tests::app(vec![path.clone()]);
+            app.key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
+            for action in [
+                Action::Help,
+                Action::Appearance,
+                Action::Find,
+                Action::Replace,
+                Action::Goto,
+                Action::Open,
+                Action::Quit,
+            ] {
+                app.act(action);
+                terminal.draw(|frame| render(frame, &mut app)).unwrap();
+                let area = app.overlay_area.unwrap();
+                assert!(
+                    usize::from(area.y) >= app.geo.top,
+                    "{width}×{height}: dialog at row {} covers the header",
+                    area.y
+                );
+                assert!(usize::from(area.bottom()) < usize::from(height));
+                app.act(Action::CloseDialog);
+            }
+        }
+    }
+
+    #[test]
+    fn status_color_follows_its_tone_not_its_length() {
+        let palette = Palette::new(Theme::Dark, Accent::Teal);
+        for width in [80, 34] {
+            let mut terminal = Terminal::new(TestBackend::new(width, 12)).unwrap();
+            let mut app = crate::app::tests::app(Vec::new());
+            for (status, ink) in [
+                (
+                    Status::warning("Read-only file · use File → Save as to edit a copy"),
+                    palette.warning,
+                ),
+                (Status::success("Copied · Editor clipboard"), palette.accent),
+            ] {
+                app.status = Some(status);
+                terminal.draw(|frame| render(frame, &mut app)).unwrap();
+                let cell = &terminal.backend().buffer()[(3, 11)];
+                assert_eq!(cell.fg, palette.bar.patch(ink).fg.unwrap(), "{width}");
             }
         }
     }

@@ -1,5 +1,16 @@
 # Ferlie changelog
 
+## Unreleased
+
+- See what happened at a glance. Footer messages are colored by meaning, with ✓ for success and ! for problems, at any terminal width.
+- Tell the current search match from the others in every accent. Find shows "3 of 41" and says when it wraps.
+- Use dialogs that share one layout. Tool panels rest on the footer, dialogs stay below the header, the default button is no longer drawn as focused, and confirmation buttons never truncate.
+- Open menus under their own title, which stays highlighted. View settings show check marks and the menu stays open while you toggle them.
+- Read the active line, comments, and dialogs in more terminals. 16-color and monochrome terminals get dialog borders and colors that work on light and dark backgrounds.
+- Keep File, Save, and Quit as the terminal narrows. Below 24 × 6, the footer asks for a larger window. The 3-row mascot needs 24 rows; shorter terminals show a one-row mascot.
+- See the file's folder in the title, tabs sized to their names, ‹ and › on lines that continue off screen, grouped Help in two columns on wide terminals, and a hint on first launch.
+- The footer calls Ctrl+Q **Quit**, and the quit confirmation names the files with unsaved changes.
+
 ## 0.6.0
 
 - Keep your unsaved work when the terminal closes or an SSH connection drops. Ferlie now exits and saves a recovery draft instead of running on in the background.

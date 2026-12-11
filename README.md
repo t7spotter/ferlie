@@ -64,7 +64,7 @@ ferlie first.txt second.txt
 
 Open a new path and press **Ctrl+S** to create the file. **File → Save as** writes a copy to a new path. Click **File**, **Edit**, or **View** for actions, or press **F10** and use the arrow keys to navigate the menus.
 
-Click **×** on a tab to close it. Click **Close** after **Help** in the footer to quit Ferlie. Ferlie prompts you to save or discard any affected unsaved changes.
+Click **×** on a tab to close it. Click **Quit** in the footer to quit Ferlie. Ferlie prompts you to save or discard any affected unsaved changes.
 
 To jump to a tab, hold **Control** on macOS or **Alt** on Linux and press **1–9** on the top row. Use **0** for tab 10. The terminal must forward the shortcut to Ferlie.
 
@@ -76,7 +76,7 @@ In **Open** and **Save as**, type a path to see matching suggestions. Type `/` t
 | Select all / extend selection | Ctrl+A / Shift+Arrow |
 | Copy / cut / paste | Ctrl+C / Ctrl+X / Ctrl+V |
 | Undo / redo | Ctrl+Z / Ctrl+Y |
-| Find / find and replace / go to line | Ctrl+F / Ctrl+H or F4 / Ctrl+G |
+| Find / find and replace / go to line | Ctrl+F / F4 or Ctrl+H / Ctrl+G |
 | Word movement / line edges | Ctrl+Left or Right / Home or End |
 | Help / temporarily disable mouse capture | F1 / F2 |
 | Customize appearance | F6 |

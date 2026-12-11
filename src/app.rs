@@ -132,7 +132,7 @@ pub const EDIT_MENU: &[(&str, &str, Action)] = &[
     ("Paste", "Ctrl+V", Action::Paste),
     ("Select all", "Ctrl+A", Action::SelectAll),
     ("Find…", "Ctrl+F", Action::Find),
-    ("Find and replace…", "Ctrl+H", Action::Replace),
+    ("Find and replace…", "F4", Action::Replace),
     ("Go to line…", "Ctrl+G", Action::Goto),
 ];
 
@@ -145,7 +145,7 @@ pub const VIEW_MENU: &[(&str, &str, Action)] = &[
     ("Minimap", "", Action::Minimap),
 ];
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Menu {
     File,
     Edit,
@@ -183,17 +183,30 @@ impl PromptKind {
         match self {
             Self::Open => "Open file",
             Self::SaveAs(_) => "Save as",
-            Self::Goto => "Go to line",
+            Self::Goto => "Go to line · line or line:column",
             Self::Find => "Find",
             Self::Replace => "Find and replace",
         }
     }
+    /// Field labels. A single field is described by the title instead.
     pub fn fields(self) -> &'static [&'static str] {
         match self {
             Self::Open | Self::SaveAs(_) => &["Path"],
-            Self::Goto => &["Line:column"],
+            Self::Goto => &["Line"],
             Self::Find => &["Find"],
             Self::Replace => &["Find", "Replace"],
+        }
+    }
+    /// The button Enter activates while a field has focus.
+    pub fn default_button(self) -> usize {
+        usize::from(self == Self::Replace)
+    }
+    /// A quiet hint for the last row when there is nothing else to say.
+    pub fn hint(self) -> &'static str {
+        match self {
+            Self::Find => "Enter next · Shift+Enter previous",
+            Self::Replace => "Enter replaces and finds the next · Tab to buttons",
+            _ => "",
         }
     }
     pub fn buttons(self) -> &'static [&'static str] {
@@ -314,6 +327,10 @@ pub struct Prompt {
     pub focus: usize,
     origin: Selection,
     pub error: Option<String>,
+    /// A neutral result such as "Wrapped to top" or "Replaced 3 matches".
+    pub note: Option<String>,
+    /// The match position, such as "3 of 41".
+    pub count: Option<String>,
     pub completion: Option<Completion>,
 }
 
@@ -370,7 +387,7 @@ impl Prompt {
                     return self.complete_path(index);
                 }
                 if field.text.ends_with('/') {
-                    self.error = Some("Enter a filename after the slash.".into());
+                    self.error = Some("Enter a filename after the slash".into());
                     return true;
                 }
                 false
@@ -380,6 +397,8 @@ impl Prompt {
     }
 }
 
+// One overlay exists at a time, so boxing the larger prompt would save nothing.
+#[allow(clippy::large_enum_variant)]
 pub enum Overlay {
     Menu {
         kind: Menu,
@@ -395,6 +414,41 @@ pub enum Overlay {
         pending: Pending,
         index: usize,
     },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tone {
+    Info,
+    Success,
+    Warning,
+}
+
+/// A one-line footer message. Its tone, not its length, decides how it looks.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Status {
+    pub tone: Tone,
+    pub text: String,
+}
+
+impl Status {
+    pub fn info(text: impl Into<String>) -> Self {
+        Self {
+            tone: Tone::Info,
+            text: text.into(),
+        }
+    }
+    pub fn success(text: impl Into<String>) -> Self {
+        Self {
+            tone: Tone::Success,
+            text: text.into(),
+        }
+    }
+    pub fn warning(text: impl Into<String>) -> Self {
+        Self {
+            tone: Tone::Warning,
+            text: text.into(),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -415,7 +469,7 @@ pub struct App {
     pub tabs: Vec<Tab>,
     pub active: usize,
     pub config: Config,
-    pub status: Option<String>,
+    pub status: Option<Status>,
     pub overlay: Option<Overlay>,
     pub search: Search,
     pub geo: Geometry,
@@ -444,7 +498,7 @@ impl App {
             tabs: Vec::new(),
             active: 0,
             config,
-            status,
+            status: status.map(Status::warning),
             overlay: None,
             search: Search::default(),
             geo: Geometry::new(1, 1, 1, false, false, false),
@@ -461,7 +515,11 @@ impl App {
                 if app.tabs.is_empty() {
                     return Err(format!("{path:?} · {error}").into());
                 }
-                app.status = Some(format!("{path:?} · {error}"));
+                app.status = Some(Status::warning(format!(
+                    "{} · {}",
+                    path.display(),
+                    plain_error(&error)
+                )));
             }
         }
         if app.tabs.is_empty() {
@@ -484,13 +542,21 @@ impl App {
     fn open(&mut self, path: &Path) -> io::Result<()> {
         let (doc, location) = disk::open(path)?;
         if !location.read_only && !location.folder_writable {
-            self.status = Some(format!(
+            self.status = Some(Status::warning(format!(
                 "{} · folder is not writable · use File → Save as to keep changes",
                 location
                     .display
                     .file_name()
                     .map_or_else(|| "File".into(), |name| name.to_string_lossy())
-            ));
+            )));
+        } else if !location.exists() {
+            self.status = Some(Status::info(format!(
+                "New file · Ctrl+S creates {}",
+                location
+                    .display
+                    .file_name()
+                    .map_or_else(|| "it".into(), |name| name.to_string_lossy())
+            )));
         }
         if let Some(index) = self.tabs.iter().position(|tab| {
             tab.location
@@ -556,7 +622,9 @@ impl App {
 
     fn editable(&mut self) -> bool {
         if self.tab().read_only() {
-            self.status = Some("Read-only file · use File → Save as to edit a copy".into());
+            self.status = Some(Status::warning(
+                "Read-only file · use File → Save as to edit a copy",
+            ));
             false
         } else {
             true
@@ -576,7 +644,9 @@ impl App {
         }
         let doc = &mut self.tab_mut().doc;
         if !doc.fits(doc.selection().range(), value.len()) {
-            self.status = Some("This edit would exceed the 128 MiB document limit.".into());
+            self.status = Some(Status::warning(
+                "Edit would exceed the 128 MiB document limit",
+            ));
         } else if doc.insert(value, edit) {
             self.edited();
         }
@@ -584,11 +654,11 @@ impl App {
 
     fn paste_document(&mut self, value: &str) -> bool {
         if has_binary_control(value.as_bytes()) {
-            self.status = Some("Paste contains unsupported control bytes.".into());
+            self.status = Some(Status::warning("Paste contains unsupported control bytes"));
             return false;
         }
         if value.len() > MAX_TEXT_BYTES {
-            self.status = Some("Paste exceeds the 128 MiB document limit.".into());
+            self.status = Some(Status::warning("Paste exceeds the 128 MiB document limit"));
             return false;
         }
         if value.is_empty() {
@@ -630,7 +700,10 @@ impl App {
         if cut {
             self.insert("", Edit::Atomic);
         }
-        self.status = Some(format!("{} · {target}", if cut { "Cut" } else { "Copied" }));
+        self.status = Some(Status::success(format!(
+            "{} · {target}",
+            if cut { "Cut" } else { "Copied" }
+        )));
     }
 
     fn paste(&mut self) {
@@ -639,10 +712,12 @@ impl App {
         }
         if let Some((value, source)) = self.clipboard.paste() {
             if self.paste_document(&value) {
-                self.status = Some(format!("Pasted · {source}"));
+                self.status = Some(Status::success(format!("Pasted · {source}")));
             }
         } else {
-            self.status = Some("Clipboard unavailable · use your terminal’s Paste command".into());
+            self.status = Some(Status::warning(
+                "Clipboard unavailable · use your terminal’s Paste command",
+            ));
         }
     }
 
@@ -722,6 +797,8 @@ impl App {
             focus: 0,
             origin: self.tab().doc.selection(),
             error: None,
+            note: None,
+            count: None,
             completion: kind.path().then(Completion::default),
         };
         if kind.search() {
@@ -742,10 +819,12 @@ impl App {
 
     fn update_search(&mut self, prompt: &mut Prompt) {
         prompt.error = None;
+        prompt.note = None;
         if !prompt.kind.search() {
             return;
         }
         if prompt.fields[0].text.is_empty() {
+            prompt.count = None;
             self.tab_mut().doc.select(prompt.origin);
             self.edited();
         } else {
@@ -756,8 +835,10 @@ impl App {
     fn find(&mut self, prompt: &mut Prompt, backward: bool, origin: Option<usize>) {
         let tab = &mut self.tabs[self.active];
         let query = &prompt.fields[0].text;
+        prompt.note = None;
+        prompt.count = None;
         if query.is_empty() {
-            prompt.error = Some("Enter text to find.".into());
+            prompt.error = Some("Enter text to find".into());
             return;
         }
         self.search.prepare(&tab.doc);
@@ -774,6 +855,14 @@ impl App {
                 cursor: to_char(range.end),
             });
             prompt.error = None;
+            if origin.is_none() {
+                if !backward && range.start < from {
+                    prompt.note = Some("Wrapped to top".into());
+                } else if backward && range.start >= from {
+                    prompt.note = Some("Wrapped to bottom".into());
+                }
+            }
+            prompt.count = self.search.position(query, range.start);
             self.edited();
         } else {
             let origin = prompt.origin;
@@ -790,12 +879,12 @@ impl App {
 
     fn replace(&mut self, prompt: &mut Prompt, all: bool) {
         if !self.editable() {
-            prompt.error = self.status.take();
+            prompt.error = self.status.take().map(|status| status.text);
             return;
         }
         let query = &prompt.fields[0].text;
         if query.is_empty() {
-            prompt.error = Some("Enter text to find.".into());
+            prompt.error = Some("Enter text to find".into());
             return;
         }
         let replacement = &prompt.fields[1].text;
@@ -809,7 +898,7 @@ impl App {
                     > (MAX_TEXT_BYTES - if tab.doc.bom { 3 } else { 0 } - remaining) / count
                 {
                     prompt.error =
-                        Some("Replacement would exceed the 128 MiB document limit.".into());
+                        Some("Replacement would exceed the 128 MiB document limit".into());
                     return;
                 }
                 let caret = tab.doc.text().char_to_byte(tab.doc.cursor());
@@ -822,21 +911,22 @@ impl App {
                 self.edited();
             }
             prompt.origin = self.tab().doc.selection();
-            prompt.error = Some(if count == 0 {
-                "No matches".into()
+            prompt.count = None;
+            if count == 0 {
+                prompt.error = Some("No matches".into());
             } else {
-                format!(
+                prompt.note = Some(format!(
                     "Replaced {count} match{}",
                     if count == 1 { "" } else { "es" }
-                )
-            });
+                ));
+            }
         } else {
             let range = tab.doc.selection().range();
             if tab.doc.text().slice(range.clone()) == query.as_str() {
                 if query != replacement {
                     if !tab.doc.fits(range.clone(), replacement.len()) {
                         prompt.error =
-                            Some("Replacement would exceed the 128 MiB document limit.".into());
+                            Some("Replacement would exceed the 128 MiB document limit".into());
                         return;
                     }
                     tab.doc.replace(range, replacement, Edit::Atomic);
@@ -853,7 +943,7 @@ impl App {
         let result = match prompt.kind {
             PromptKind::Open => self
                 .open(&path_completion::expand(text))
-                .map_err(|error| error.to_string()),
+                .map_err(|error| plain_error(&error)),
             PromptKind::SaveAs(pending) => {
                 let path = path_completion::expand(text);
                 let index = match pending {
@@ -872,7 +962,7 @@ impl App {
                         self.finish(pending, true);
                         return;
                     }
-                    Err(error) => Err(error.to_string()),
+                    Err(error) => Err(plain_error(&error)),
                 }
             }
             PromptKind::Goto => {
@@ -883,7 +973,7 @@ impl App {
                         self.edited();
                         Ok(())
                     }
-                    _ => Err("Enter a positive line or line:column.".into()),
+                    _ => Err("Not a line number · try 42 or 42:7".into()),
                 }
             }
             PromptKind::Find => {
@@ -909,11 +999,13 @@ impl App {
 
     fn report_save(&mut self, result: disk::Save, index: usize) {
         self.status = Some(match result {
-            disk::Save::Unchanged => "No changes to save".into(),
+            disk::Save::Unchanged => Status::info("No changes to save"),
             disk::Save::Written {
                 warning: Some(warning),
-            } => warning,
-            disk::Save::Written { warning: None } => format!("Saved {}", self.tabs[index].name()),
+            } => Status::warning(warning),
+            disk::Save::Written { warning: None } => {
+                Status::success(format!("Saved {}", self.tabs[index].name()))
+            }
         });
     }
 
@@ -929,7 +1021,10 @@ impl App {
                 true
             }
             Err(error) => {
-                self.status = Some(format!("Save failed · {error}"));
+                self.status = Some(Status::warning(format!(
+                    "Save failed · {}",
+                    plain_error(&error)
+                )));
                 false
             }
         }
@@ -994,7 +1089,7 @@ impl App {
                 Err(error) => {
                     editor.focus = Setting::ALL.len() + button;
                     let error = format!("Could not save appearance · {error}");
-                    self.status = Some(error.clone());
+                    self.status = Some(Status::warning(error.clone()));
                     editor.error = Some(error);
                     self.overlay = Some(Overlay::Appearance(editor));
                     return;
@@ -1016,12 +1111,28 @@ impl App {
         if layout_changed {
             self.edited();
         }
-        self.status = Some(status);
+        self.status = Some(Status::success(status));
     }
 
     pub fn act(&mut self, action: Action) {
         self.status = None;
         let old = self.overlay.take();
+        // View toggles keep their menu open so the check mark visibly changes.
+        let menu = match (&old, action) {
+            (
+                Some(Overlay::Menu {
+                    kind,
+                    index,
+                    offset,
+                }),
+                Action::Numbers | Action::Wrap | Action::Mouse | Action::Syntax | Action::Minimap,
+            ) => Some(Overlay::Menu {
+                kind: *kind,
+                index: *index,
+                offset: *offset,
+            }),
+            _ => None,
+        };
         if matches!(&old, Some(Overlay::Prompt(prompt)) if prompt.kind.search())
             && !matches!(action, Action::Field(..) | Action::Submit(_))
         {
@@ -1074,14 +1185,11 @@ impl App {
                     if changed {
                         self.edited();
                     } else {
-                        self.status = Some(
-                            if action == Action::Undo {
-                                "Nothing to undo"
-                            } else {
-                                "Nothing to redo"
-                            }
-                            .into(),
-                        );
+                        self.status = Some(Status::info(if action == Action::Undo {
+                            "Nothing to undo"
+                        } else {
+                            "Nothing to redo"
+                        }));
                     }
                 }
             }
@@ -1105,28 +1213,22 @@ impl App {
             }
             Action::Mouse => {
                 self.config.mouse = !self.config.mouse;
-                self.status = Some(
-                    if self.config.mouse {
-                        "Mouse capture on"
-                    } else {
-                        "Mouse capture off · F2 brings it back"
-                    }
-                    .into(),
-                );
+                self.status = Some(Status::info(if self.config.mouse {
+                    "Mouse capture on"
+                } else {
+                    "Mouse capture off · F2 brings it back"
+                }));
             }
             Action::Syntax => self.config.syntax = !self.config.syntax,
             Action::Minimap => {
                 self.config.minimap = !self.config.minimap;
-                self.status = Some(
-                    if !self.config.minimap {
-                        "Minimap off"
-                    } else if self.geo.can_show_minimap() {
-                        "Minimap on"
-                    } else {
-                        "Minimap on · enlarge terminal to show it"
-                    }
-                    .into(),
-                );
+                self.status = Some(Status::info(if !self.config.minimap {
+                    "Minimap off"
+                } else if self.geo.can_show_minimap() {
+                    "Minimap on"
+                } else {
+                    "Minimap on · enlarge the terminal to show it"
+                }));
             }
             Action::Appearance => {
                 self.drag = None;
@@ -1179,6 +1281,9 @@ impl App {
                     }
                 }
             }
+        }
+        if menu.is_some() {
+            self.overlay = menu;
         }
     }
 
@@ -1235,6 +1340,7 @@ impl App {
                         let cursor_moved = previous != (field.cursor, field.all);
                         if edited {
                             prompt.error = None;
+                            prompt.note = None;
                             if prompt.focus == 0 {
                                 self.update_search(&mut prompt);
                             }
@@ -1280,6 +1386,11 @@ impl App {
                     KeyCode::Up => index = (index + entries.len() - 1) % entries.len(),
                     KeyCode::Down | KeyCode::Tab => index = (index + 1) % entries.len(),
                     KeyCode::Enter => {
+                        self.overlay = Some(Overlay::Menu {
+                            kind,
+                            index,
+                            offset,
+                        });
                         self.act(entries[index].2);
                         return;
                     }
@@ -1625,6 +1736,10 @@ impl App {
         }
     }
 
+    pub fn dragging_scrollbar(&self) -> bool {
+        matches!(self.drag, Some(Drag::Scrollbar { .. }))
+    }
+
     pub fn recover(&self) -> String {
         self.tabs
             .iter()
@@ -1634,6 +1749,25 @@ impl App {
                 Err(error) => format!("\nCould not recover {:?} · {error}", tab.name()),
             })
             .collect()
+    }
+}
+
+/// Describes an I/O error in the house style. Ferlie's own messages pass through;
+/// the operating system's text is only the fallback.
+pub fn plain_error(error: &io::Error) -> String {
+    use io::ErrorKind;
+    let text = error.to_string();
+    if error.raw_os_error().is_none() {
+        return text.trim_end_matches('.').to_owned();
+    }
+    match error.kind() {
+        ErrorKind::NotFound => "Folder doesn't exist · check the path".into(),
+        ErrorKind::PermissionDenied => "No permission for this path".into(),
+        ErrorKind::IsADirectory => "That is a folder · enter a file name".into(),
+        ErrorKind::NotADirectory => "Part of the path is a file, not a folder".into(),
+        ErrorKind::ReadOnlyFilesystem => "The disk is read-only · use Save as elsewhere".into(),
+        ErrorKind::StorageFull => "The disk is full".into(),
+        _ => text.split(" (os error").next().unwrap_or(&text).to_owned(),
     }
 }
 

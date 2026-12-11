@@ -82,16 +82,16 @@ impl Location {
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 if fs::symlink_metadata(&display).is_ok() {
-                    return Err(io::Error::other("The path is a broken symbolic link."));
+                    return Err(io::Error::other("The path is a broken symbolic link"));
                 }
                 if display.as_os_str().as_bytes().ends_with(b"/") {
                     return Err(io::Error::other(
-                        "Enter a file path without a trailing slash.",
+                        "Enter a file path without a trailing slash",
                     ));
                 }
                 let name = display
                     .file_name()
-                    .ok_or_else(|| io::Error::other("Enter a filename."))?;
+                    .ok_or_else(|| io::Error::other("Enter a filename"))?;
                 let parent = fs::canonicalize(parent(&display))?;
                 Ok(Self {
                     folder_writable: writable(&parent),
@@ -103,6 +103,11 @@ impl Location {
             }
             Err(error) => Err(error),
         }
+    }
+
+    /// False for a path that names a file Ferlie will create on the first save.
+    pub fn exists(&self) -> bool {
+        self.original.is_some()
     }
 
     pub fn same_target(&self, other: &Self) -> bool {
@@ -120,7 +125,7 @@ impl Location {
                 format!("Cannot verify the original file · {error}"),
             )
         })?;
-        let changed = || io::Error::other("File changed on disk. Save As to a new path.");
+        let changed = || io::Error::other("File changed on disk · use Save as for a new path");
         if self.target != resolved.target {
             return Err(changed());
         }
@@ -145,7 +150,7 @@ impl Location {
         if resolved.read_only {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "File is read-only or has multiple hard links. Save As to a new path.",
+                "File is read-only or has multiple hard links · use Save as for a new path",
             ));
         }
         if current.is_some() {
@@ -153,7 +158,7 @@ impl Location {
             ensure_regular(&meta)?;
             if current != Some(Stamp::from(&meta)) {
                 return Err(io::Error::other(
-                    "File changed on disk. Save As to a new path.",
+                    "File changed on disk · use Save as for a new path",
                 ));
             }
             return Ok(Some(meta));
@@ -196,7 +201,7 @@ fn content_matches(path: &Path, doc: &Document) -> io::Result<bool> {
 
 fn absolute(path: &Path) -> io::Result<PathBuf> {
     if path.as_os_str().is_empty() {
-        return Err(io::Error::other("Enter a filename."));
+        return Err(io::Error::other("Enter a filename"));
     }
     if path.is_absolute() {
         Ok(path.to_owned())
@@ -220,7 +225,7 @@ fn ensure_regular(meta: &Metadata) -> io::Result<()> {
     if meta.is_file() {
         Ok(())
     } else {
-        Err(io::Error::other("Only regular text files can be opened."))
+        Err(io::Error::other("Only regular text files can be opened"))
     }
 }
 
@@ -242,29 +247,27 @@ pub fn open(path: &Path) -> io::Result<(Document, Location)> {
     let file = open_regular(&location.target, false)?;
     let mut bytes = Vec::new();
     if stamp.size > MAX_FILE_BYTES {
-        return Err(io::Error::other("File exceeds the 128 MiB editing limit."));
+        return Err(io::Error::other("File exceeds the 128 MiB editing limit"));
     }
     (&file).take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_FILE_BYTES {
-        return Err(io::Error::other("File exceeds the 128 MiB editing limit."));
+        return Err(io::Error::other("File exceeds the 128 MiB editing limit"));
     }
     if stamp != Stamp::from(&file.metadata()?)
         || stamp != Stamp::from(&fs::symlink_metadata(&location.target)?)
     {
-        return Err(io::Error::other(
-            "File changed while opening. Try opening it again.",
-        ));
+        return Err(io::Error::other("File changed while opening · try again"));
     }
     let text = std::str::from_utf8(&bytes).map_err(|_| {
         io::Error::new(
             io::ErrorKind::InvalidData,
-            "Unsupported encoding or binary file. Expected UTF-8.",
+            "Binary or non-UTF-8 file · Ferlie opens UTF-8 text",
         )
     })?;
     if has_binary_control(&bytes) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "File contains binary control bytes.",
+            "File contains binary control bytes",
         ));
     }
     let (bom, text) = match text.strip_prefix('\u{feff}') {
@@ -284,7 +287,7 @@ pub fn new_location(path: &Path) -> io::Result<Location> {
     if location.original.is_some() {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
-            "That file exists. Choose a new path.",
+            "That file exists · choose a new path",
         ));
     }
     Ok(location)
@@ -372,7 +375,7 @@ fn copy_metadata(source: &File, destination: &File, source_meta: &Metadata) -> i
         } != 0
         {
             return Err(io::Error::other(format!(
-                "Cannot preserve file ownership. {}. Save As to a new path.",
+                "Cannot preserve file ownership · {} · use Save as for a new path",
                 io::Error::last_os_error()
             )));
         }
@@ -388,7 +391,7 @@ fn copy_attributes(source: &File, destination: &File) -> io::Result<()> {
     for name in source.list_xattr()? {
         let value = source
             .get_xattr(&name)?
-            .ok_or_else(|| io::Error::other("File attributes changed during save."))?;
+            .ok_or_else(|| io::Error::other("File attributes changed during save"))?;
         destination.set_xattr(&name, &value)?;
     }
     Ok(())

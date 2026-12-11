@@ -12,15 +12,10 @@ use ratatui::{
     style::Style,
     widgets::{Block, Widget},
 };
+use unicode_width::UnicodeWidthChar;
 use unicode_width::UnicodeWidthStr;
 
 pub(super) fn draw(dialog: &mut Dialog<'_>, editor: &mut Editor) {
-    let bounds = dialog.area;
-    if bounds.width >= 36 && bounds.height >= 8 {
-        let frame = Block::bordered().border_style(dialog.palette.quiet);
-        dialog.area = frame.inner(bounds);
-        frame.render(bounds, dialog.buffer);
-    }
     let width = usize::from(dialog.area.width);
     let height = usize::from(dialog.area.height);
     let buttons_inline = width >= 36 && height >= 6;
@@ -31,11 +26,7 @@ pub(super) fn draw(dialog: &mut Dialog<'_>, editor: &mut Editor) {
         12.. if !preview_side && buttons_inline => 5,
         _ => 0,
     };
-    let first = if preview_side {
-        2
-    } else {
-        usize::from(height > 1)
-    };
+    let first = usize::from(height > 1);
     let end = hint_row.unwrap_or(height) - stacked_height;
     let visible = end - first;
     let count = if buttons_inline {
@@ -50,16 +41,23 @@ pub(super) fn draw(dialog: &mut Dialog<'_>, editor: &mut Editor) {
         .min(count.saturating_sub(visible));
 
     if first > 0 {
-        dialog.title("Appearance");
-        if width >= 24 {
-            if editor.offset > 0 {
-                dialog.text(width - 13, 0, "↑", dialog.palette.accent);
-                dialog.hit(width - 14, 0, 3, Action::AppearanceFocus(editor.offset - 1));
+        // A labelled cue replaces lone arrows when the settings overflow.
+        let next = editor.offset + visible;
+        let (up, down) = (editor.offset > 0, next < count);
+        let aside = match (up, down) {
+            (true, true) => "↑↓ more",
+            (true, false) => "↑ more",
+            (false, true) => "↓ more",
+            (false, false) => "",
+        };
+        if let Some(x) = dialog.title_aside("Appearance", aside) {
+            if up {
+                dialog.hit(x, 0, 1, Action::AppearanceFocus(editor.offset - 1));
             }
-            let next = editor.offset + visible;
-            if next < count {
-                dialog.text(width - 9, 0, "↓", dialog.palette.accent);
-                dialog.hit(width - 10, 0, 3, Action::AppearanceFocus(next));
+            if down {
+                let arrow = x + usize::from(up) * '↑'.width().unwrap_or(1);
+                dialog.hit(arrow, 0, 1, Action::AppearanceFocus(next));
+                dialog.hit(arrow + 2, 0, 4, Action::AppearanceFocus(next));
             }
         }
     }
@@ -95,7 +93,7 @@ pub(super) fn draw(dialog: &mut Dialog<'_>, editor: &mut Editor) {
 
     if preview_side || stacked_height > 0 {
         let (x, y, w, h) = if preview_side {
-            (35, 2, width - 36, height - 4)
+            (35, 1, width - 36, height - 3)
         } else {
             let w = (width - 2).min(42);
             ((width - w) / 2, end, w, stacked_height)
@@ -137,7 +135,7 @@ pub(super) fn draw(dialog: &mut Dialog<'_>, editor: &mut Editor) {
                 (error, dialog.palette.warning)
             });
         dialog.text(1, y, &clipped(text, width - 2), style);
-        dialog.buttons(height - 1, &BUTTONS, button, Action::AppearanceFinish);
+        dialog.buttons(height - 1, &BUTTONS, button, None, Action::AppearanceFinish);
     }
 }
 
@@ -269,7 +267,7 @@ fn preview(buffer: &mut Buffer, area: Rect, config: &Config) {
                 if let Some((_, color)) =
                     syntax.iter().find(|(range, _)| range.contains(&glyph.byte))
                 {
-                    ink = ink.fg(palette.colors.syntax(*color, palette.light));
+                    ink = ink.fg(palette.colors.syntax(*color));
                 }
                 if active && (8..14).contains(&glyph.byte) {
                     ink = ink.patch(palette.selected);

@@ -448,13 +448,13 @@ class EditorPTY(unittest.TestCase):
 
     def test_drag_copy_cut_internal_paste_and_undo(self):
         session, path = self.start(data=b"alpha beta\ngamma delta\n")
-        session.send(mouse(0, 4, 3) + mouse(32, 9, 3) + mouse(0, 9, 3, release=True))
+        session.send(mouse(0, 4, 1) + mouse(32, 9, 1) + mouse(0, 9, 1, release=True))
         copied = session.send(control("c"))
         self.assertIn("board", plain(copied))
         session.send(END + control("v") + control("z") + control("y"))
         output = session.send(control("s"))
         session.assert_file(path, b"alpha betaalpha\ngamma delta\n", output)
-        session.send(click(4, 4) * 2)
+        session.send(click(4, 2) * 2)
         session.send(control("x"))
         output = session.send(control("s"))
         session.assert_file(path, b"alpha betaalpha\n delta\n", output)
@@ -463,7 +463,7 @@ class EditorPTY(unittest.TestCase):
     def test_input_bursts_are_not_lost(self):
         session, path = self.start(data=b"end\n")
         # Nothing follows the burst, so its last key must not wait for more input.
-        burst = b"abcdefghij" * 60 + LEFT * 5 + b"X" + click(0, 3) + b"<" + control("s")
+        burst = b"abcdefghij" * 60 + LEFT * 5 + b"X" + click(0, 1) + b"<" + control("s")
         os.write(session.fd, burst)
         expected = b"<" + b"abcdefghij" * 59 + b"abcdeXfghijend\n"
         session.assert_file(path, expected)
@@ -505,7 +505,7 @@ class EditorPTY(unittest.TestCase):
         session.resize(55, 12)
         resized = session.read(timeout=4, stop=lambda data: b"\x1b[?25h" in data)
         self.assertIn(b"\x1b[?25h", resized)
-        session.send(click(5, 3) * 3)
+        session.send(click(5, 1) * 3)
         output = session.send(paste("replacement\n") + control("s"))
         session.assert_file(path, b"replacement\nother\n", output)
         self.finish(session)
@@ -520,7 +520,7 @@ class EditorPTY(unittest.TestCase):
     def test_scrollbar_track_and_drag_keep_the_caret_in_place(self):
         data = b"FIRST LINE\n" + b"middle\n" * 200 + b"LAST LINE\n"
         session, path = self.start(data=data)
-        column, top, bottom = session.cols - 2, 3, session.rows - 2
+        column, top, bottom = session.cols - 2, 1, session.rows - 2
         self.assertIn("LAST LINE", plain(session.send(click(column, bottom))))
 
         drag = mouse(0, column, bottom) + mouse(32, column, top) + mouse(0, column, top, release=True)
@@ -535,15 +535,15 @@ class EditorPTY(unittest.TestCase):
         session, path = self.start(data=data)
         open_view = F10 + LEFT
         braille = r"[\u2801-\u28ff]"
-        self.assertRegex(plain(session.send(open_view)), r"Minimap *Off")
+        self.assertRegex(plain(session.send(open_view)), r"(?<!✓ )Minimap")
         enabled = plain(session.send(DOWN * 5 + b"\r"))
         self.assertIn("Minimap on", enabled)
         self.assertRegex(enabled, braille)
 
         column = session.cols - 8
         self.assertIn("LAST LINE", plain(session.send(click(column, session.rows - 2))))
-        self.assertIn("FIRST LINE", plain(session.send(click(column, 3))))
-        self.assertRegex(plain(session.send(open_view)), r"Minimap *On")
+        self.assertIn("FIRST LINE", plain(session.send(click(column, 1))))
+        self.assertIn("✓ Minimap", plain(session.send(open_view)))
         disabled = plain(session.send(DOWN * 5 + b"\r"))
         self.assertIn("Minimap off", disabled)
         self.assertNotRegex(plain(session.send(click(session.cols - 2, session.rows - 2))), braille)
@@ -589,7 +589,7 @@ class EditorPTY(unittest.TestCase):
         path.write_text("external\n")
         self.assertIn("File changed on disk", plain(session.send(control("s"))))
         self.assertEqual(path.read_text(), "external\n")
-        self.assertIn("Save unsaved changes?", plain(session.send(control("q"))))
+        self.assertIn("Save changes to text.txt?", plain(session.send(control("q"))))
         session.send(b"\x1b", stop=lambda data: b"\x1b[?25h" in data)
         copy = self.work / "copy.txt"
         session.send(F10)
@@ -617,14 +617,14 @@ class EditorPTY(unittest.TestCase):
         self.assertEqual(path.read_text(), "protected")
         self.finish(session)
 
-    def test_footer_close_prompts_to_save_before_quitting(self):
+    def test_footer_quit_prompts_to_save_before_quitting(self):
         session, path = self.start(data=b"original\n")
-        footer_close = click(47, session.rows - 1)
+        footer_quit = click(57, session.rows - 1)
         session.send(b"edit ")
-        self.assertIn("Save unsaved changes?", plain(session.send(footer_close)))
+        self.assertIn("Save changes to text.txt?", plain(session.send(footer_quit)))
         session.send(b"\x1b", stop=lambda data: b"\x1b[?25h" in data)
         self.assertEqual(path.read_bytes(), b"original\n")
-        self.assertIn("Save unsaved changes?", plain(session.send(footer_close)))
+        self.assertIn("Save changes to text.txt?", plain(session.send(footer_quit)))
         os.write(session.fd, b"\r")
         code, output = session.wait()
         self.assertEqual(code, 0, plain(output))
@@ -657,12 +657,13 @@ class EditorPTY(unittest.TestCase):
         self.addCleanup(session.close)
         session.ready()
         session.send(b"draft" + control("s"))
-        self.assertIn("Tab Complete", plain(session.send(b"/")))
+        self.assertIn("Navigate", plain(session.send(b"/")))
         output = session.send(control("a") + paste(str(self.work) + "/p"))
         self.assertIn("pictures/", plain(output))
         self.assertIn("projects/", plain(output))
         self.assertIn("alpha farm/", plain(session.send(DOWN * 2 + b"\r")))
-        session.send(click(15, 8))
+        # The panel rests on the footer: hint, button, two suggestions. Click the first.
+        session.send(click(15, session.rows - 5))
         output = session.send(b"final.txt\r")
         session.assert_file(destination / "final.txt", b"draft", output)
         self.finish(session)
@@ -762,7 +763,7 @@ class EditorPTY(unittest.TestCase):
         config.write_bytes(before)
         config.chmod(0o640)
         session, path = self.start(data=b"hello\nworld\n")
-        self.assertIn("Appearance", plain(session.send(click(70, 1) + b"\r")))
+        self.assertIn("Appearance", plain(session.send(click(70, 0) + b"\r")))
         self.assertIn("Live preview", plain(session.send(RIGHT)))
         session.send(b"\x1b", stop=lambda data: b"\x1b[?25h" in data)
         self.assertEqual(config.read_bytes(), before)

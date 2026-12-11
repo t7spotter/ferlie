@@ -32,6 +32,23 @@ impl Search {
         Some(found..found + query.len())
     }
 
+    /// "3 of 41" for the match starting at `start`. Very large documents skip the
+    /// count so typing in Find stays responsive.
+    pub fn position(&self, query: &str, start: usize) -> Option<String> {
+        const COUNT_LIMIT_BYTES: usize = 16 * 1024 * 1024;
+        if query.is_empty() || self.text.len() > COUNT_LIMIT_BYTES {
+            return None;
+        }
+        let (mut index, mut total) = (0, 0);
+        for (offset, _) in self.text.match_indices(query) {
+            total += 1;
+            if offset <= start {
+                index = total;
+            }
+        }
+        (total > 0).then(|| format!("{index} of {total}"))
+    }
+
     pub fn visible(&self, query: &str, visible: Range<usize>) -> Vec<Range<usize>> {
         if query.is_empty() || visible.is_empty() || query.len() > self.text.len() {
             return Vec::new();

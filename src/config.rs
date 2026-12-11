@@ -208,7 +208,7 @@ impl Config {
     }
 
     pub fn save_appearance(&self) -> io::Result<Option<String>> {
-        let path = path().ok_or_else(|| io::Error::other("No config directory is available."))?;
+        let path = path().ok_or_else(|| io::Error::other("No config directory is available"))?;
         self.save_appearance_to(&path)
     }
 
@@ -238,7 +238,7 @@ impl Config {
             let range = 0..doc.text().len_chars();
             if !doc.fits(range.clone(), updated.len()) {
                 return Err(io::Error::other(
-                    "Appearance settings exceed the file size limit.",
+                    "Appearance settings exceed the file size limit",
                 ));
             }
             doc.replace(range, &updated, Edit::Atomic);
@@ -250,7 +250,7 @@ impl Config {
     }
 
     fn update_appearance_toml(&self, source: &str, newline: &str) -> io::Result<String> {
-        let invalid = |_| io::Error::other("Fix the invalid settings in config.toml and retry.");
+        let invalid = |_| io::Error::other("Fix the invalid settings in config.toml and retry");
         let existing: Self = toml::from_str(source).map_err(invalid)?;
         let values = toml::from_str::<BTreeMap<String, toml::Spanned<toml::Value>>>(source)
             .map_err(invalid)?;
