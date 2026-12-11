@@ -1,5 +1,19 @@
 # Verification report
 
+## Ferlie 0.7.0
+
+Verified on December 11, 2026, on Linux x86_64 with Rust 1.97.1, in GitHub Actions on Linux x86_64 and ARM64 and macOS 15 Intel and Apple Silicon with the declared minimum Rust 1.88, and by the maintainer on macOS.
+
+| Check | Result |
+| --- | --- |
+| Formatting and Clippy | Passed with warnings treated as errors, including test code |
+| Rust tests | 49 passed locally. New tests check that every theme and accent keeps accent, warning, unsaved, and match colors apart, that dialogs stay below the header, and that status color follows the message tone at any width |
+| Real PTY interaction | 29 tests. As root, 28 passed and one that needs an unprivileged user was skipped. As `nobody`, all 29 passed |
+| Installer | 7 passed as root and as `nobody` |
+| Interface captures | xterm 390 through tmux 3.4 on Xvfb, at 11 sizes from 20 × 6 to 200 × 60, in truecolor, 256 colors, 16 colors, and monochrome, in both themes. Every overlay was resized live from 200 × 60 to 1 × 1 and back without a crash |
+| macOS | The maintainer checked the interface on a Mac. Terminal-by-terminal results were not recorded |
+| Not tested | Physical keyboards in automated runs, Windows Terminal, the Linux console |
+
 ## Ferlie 0.6.0
 
 Verified on December 10, 2026, on Linux x86_64 (Intel Xeon Gold 6230R, four exposed CPUs) with Rust 1.100.1 and the declared minimum, Rust 1.88.0, and in GitHub Actions on Linux x86_64 and ARM64 and macOS 15 Intel and Apple Silicon.

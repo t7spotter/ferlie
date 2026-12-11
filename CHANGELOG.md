@@ -1,6 +1,6 @@
 # Ferlie changelog
 
-## Unreleased
+## 0.7.0
 
 - See what happened at a glance. Footer messages are colored by meaning, with ✓ for success and ! for problems, at any terminal width.
 - Tell the current search match from the others in every accent. Find shows "3 of 41" and says when it wraps.
