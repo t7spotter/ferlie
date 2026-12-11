@@ -12,7 +12,43 @@ Verified on December 11, 2026, on Linux x86_64 with Rust 1.97.1, in GitHub Actio
 | Installer | 7 passed as root and as `nobody` |
 | Interface captures | xterm 390 through tmux 3.4 on Xvfb, at 11 sizes from 20 × 6 to 200 × 60, in truecolor, 256 colors, 16 colors, and monochrome, in both themes. Every overlay was resized live from 200 × 60 to 1 × 1 and back without a crash |
 | macOS | The maintainer checked the interface on a Mac. Terminal-by-terminal results were not recorded |
+| Documentation images | `docs/editor.png` and `docs/editor.cast` show the 0.7.0 interface. The README animations are recorded from the real editor with the scripts in `docs/media/tools` |
 | Not tested | Physical keyboards in automated runs, Windows Terminal, the Linux console |
+
+### Performance
+
+Measured on December 11, 2026, on the same Linux x86_64 machine as the 0.6.0 table (Intel Xeon Gold 6230R, four exposed CPUs, load average about 1). `tests/benchmark.py` ran at raised scheduling priority against two builds of 0.7.0 and the 0.6.0 numbers below come from the earlier report, so they were not measured side by side. Read differences under about 20 percent as noise.
+
+- **Release asset.** The published `linux-x86_64` binary, a static musl build whose SHA-256 matched the release checksum. The benchmark ran twice, and each cell shows the two medians.
+- **Source build.** Commit b445983 built with `cargo build --locked --release` on Rust 1.100.1, which links glibc. It ran once. This is the build type behind the 0.6.0 numbers, so it is the fair comparison for memory and for syntax-highlighted startup.
+
+| Measurement | 0.6.0 source build | 0.7.0 source build | 0.7.0 release asset |
+| --- | ---: | ---: | ---: |
+| Binary size | 4,381,312 bytes | 4,411,720 bytes | 4,527,656 bytes |
+| Startup, plain text | 6–9 ms | 8.5 ms | 7.0–7.1 ms |
+| Startup, plain text, release check taking 2 s | 7–8 ms | 7.2 ms | 6.4–7.5 ms |
+| Startup, 49-byte Rust source | 43–46 ms | 45.9 ms | 86–88 ms |
+| Startup, 50 MiB file | 143–161 ms | 150 ms | 144–167 ms |
+| Startup, 8 MiB single-line file | 51–55 ms | 46.7 ms | 50.6–51.0 ms |
+| Typing in a small file | 0.75–0.80 ms | 0.67 ms | 0.75–0.96 ms |
+| Typing at the end of a 50 MiB file | 1.50–1.75 ms | 1.21 ms | 1.75–2.10 ms |
+| Typing at the end of an 8 MiB non-ASCII line | 270–276 ms | 270 ms | 271–273 ms |
+| Left Arrow on an 8 MiB non-ASCII line | 1.3 ms | 1.07 ms | 1.1–1.4 ms |
+| Typing at the end of a 900 KB wrapped line | 33–36 ms | 36.0 ms | 33.5–35.1 ms |
+| Typing at the top of a 19,000-line Rust file | 6.3–7.3 ms | 7.1 ms | 7.2–7.9 ms |
+| Typing at the end of a 19,000-line Rust file | 1.7 ms | 1.47 ms | 1.7–2.0 ms |
+| Wheel scrolling a 50 MiB file | 1.5–2.3 ms | 1.07 ms | 1.4–1.7 ms |
+| Edit and save, small file | 20–22 ms | 20.1 ms | 16.5–32.3 ms |
+| Edit and save, 50 MiB file | 409–416 ms | 473 ms | 592–692 ms |
+| First-frame memory, small file / 50 MiB file | 4.6 / 61.8 MiB | 4.6 / 61.8 MiB | 2.5 / 67.0 MiB |
+| Idle CPU | 0.01 s over 10 s | 0.0 s over 5 s | 0.0 s over 5 s |
+
+The release asset starts a syntax-highlighted file about twice as slowly as the glibc build and uses less memory at the first frame of a small file. The difference is probably the C library and allocator rather than a change in 0.7.0, but the 0.6.0 release asset was not measured to confirm that. Saving a 50 MiB file is the one row that looks slower than before. Since 0.6.0 it reads the file once more to compare bytes, and large writes depend on the disk cache, so the figure varied between runs.
+
+```sh
+cargo build --locked --release
+python3 tests/benchmark.py target/release/ferlie
+```
 
 ## Ferlie 0.6.0
 
@@ -86,7 +122,7 @@ Ferlie 0.1.0 was verified locally on Linux x86_64 with Rust 1.100.1.
 | macOS | Intel and Apple Silicon targets type-checked, including test code |
 | GitHub Actions | Both workflow files parsed locally. Hosted checks, release publication, and live asset downloads await the first push |
 
-The filename highlight was checked in xterm with the dark theme at 84 columns and the light theme at 55 columns. The monochrome rendering tests cover the compact header, the centered filename, and its unsaved-change indicator. The [screenshot](editor.png) shows the dark theme. The [terminal recording](editor.cast) shows selection, search, editing, and saving. Play it with `asciinema play docs/editor.cast`.
+The filename highlight was checked in xterm with the dark theme at 84 columns and the light theme at 55 columns. The monochrome rendering tests cover the compact header, the centered filename, and its unsaved-change indicator. The [screenshot](history/editor-0.1.0.png) shows the dark theme. The [terminal recording](history/editor-0.1.0.cast) shows selection, search, editing, and saving. Play it with `asciinema play docs/history/editor-0.1.0.cast`. These two files show the 0.1.0 interface and are kept as a record. Current ones are `docs/editor.png` and `docs/editor.cast`.
 
 ## Appearance customizer
 
