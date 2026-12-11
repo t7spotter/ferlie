@@ -1,5 +1,9 @@
 # Ferlie changelog
 
+## 0.8.2
+
+- Update and uninstall a standalone copy from any folder, including `/opt/homebrew/bin`, `~/.cargo/bin`, and a Python virtual environment's `bin`. Ferlie now treats a copy as managed only when the package manager's own records say so: Homebrew's Cellar, Cargo's install list, or pip's install record. If an earlier version refuses to update such a copy, run the installer again once.
+
 ## 0.8.1
 
 - Leave mise installs to mise even when `MISE_DATA_DIR` points somewhere else.

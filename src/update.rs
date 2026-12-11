@@ -348,12 +348,11 @@ fn package_manager(
 ) -> Option<&'static str> {
     let text = path.as_os_str().as_bytes();
     let contains = |needle: &[u8]| text.windows(needle.len()).any(|window| window == needle);
-    if contains(b"/Cellar/")
-        || path.starts_with("/opt/homebrew")
-        || path.starts_with("/home/linuxbrew")
-    {
+    // Homebrew keeps real files in its Cellar and links them into bin. A regular file in a
+    // Homebrew prefix is someone else's install, so only the Cellar counts.
+    if contains(b"/Cellar/") {
         Some("Homebrew")
-    } else if path.starts_with("/nix") {
+    } else if path.starts_with("/nix/store") {
         Some("Nix")
     } else if path.starts_with("/snap") {
         Some("Snap")
@@ -364,13 +363,9 @@ fn package_manager(
         || mise_data.is_some_and(|data| path.starts_with(data.join("installs")))
     {
         Some("mise")
-    } else if path
-        .parent()
-        .and_then(Path::parent)
-        .is_some_and(|root| root.join("pyvenv.cfg").is_file() || pip_record(root))
-    {
-        // pip, pipx, uv tool, and uvx install into a virtual environment, or beside
-        // an install record when pip puts the script in a shared or per-user bin folder.
+    } else if path.parent().and_then(Path::parent).is_some_and(pip_record) {
+        // pip, pipx, uv, and uvx all leave an install record beside the bin folder, in a
+        // virtual environment, a per-user prefix, or a system prefix.
         Some("your Python package manager")
     } else if (path.starts_with("/usr") && !path.starts_with("/usr/local"))
         || path.starts_with("/bin")
@@ -388,10 +383,18 @@ fn mise_data() -> Option<PathBuf> {
         .and_then(|data| fs::canonicalize(data).ok())
 }
 
+/// Whether Cargo's install list names Ferlie, as `cargo install` and cargo-binstall both record.
+fn cargo_installed(home: &Path) -> bool {
+    fs::read_to_string(home.join(".crates.toml"))
+        .is_ok_and(|list| list.lines().any(|line| line.starts_with("\"ferlie ")))
+}
+
+/// Cargo's bin folder, when Cargo installed Ferlie. A standalone copy placed there is not Cargo's.
 fn cargo_bin() -> Option<PathBuf> {
     env::var_os("CARGO_HOME")
         .map(PathBuf::from)
         .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".cargo")))
+        .filter(|home| cargo_installed(home))
         .map(|home| home.join("bin"))
         .and_then(|bin| fs::canonicalize(bin).ok())
 }
@@ -566,6 +569,15 @@ mod tests {
             ("/home/ada/.cargo/bin/ferlie", Some("Cargo")),
             ("/nix/store/abc-ferlie/bin/ferlie", Some("Nix")),
             (
+                "/home/linuxbrew/.linuxbrew/Cellar/ferlie/0.8.1/bin/ferlie",
+                Some("Homebrew"),
+            ),
+            // Regular files in a Homebrew prefix or elsewhere are standalone installs.
+            ("/opt/homebrew/bin/ferlie", None),
+            ("/usr/local/bin/ferlie", None),
+            ("/home/linuxbrew/.linuxbrew/bin/ferlie", None),
+            ("/nix/other/bin/ferlie", None),
+            (
                 "/home/ada/.local/share/mise/installs/github-t7spotter-ferlie/0.8.0/ferlie",
                 Some("mise"),
             ),
@@ -608,16 +620,29 @@ mod tests {
     }
 
     #[test]
-    fn python_environments_are_left_to_their_manager() {
+    fn standalone_copies_in_a_virtual_environment_are_not_pips() {
         let root = tempfile::tempdir().unwrap();
-        let venv = root.path().join("tools/ferlie");
+        let venv = root.path().join("venv");
         fs::create_dir_all(venv.join("bin")).unwrap();
+        fs::create_dir_all(venv.join("lib/python3.12/site-packages")).unwrap();
+        fs::write(venv.join("pyvenv.cfg"), "home = /usr/bin\n").unwrap();
         let executable = venv.join("bin/ferlie");
         assert_eq!(package_manager(&executable, None, None), None);
-        fs::write(venv.join("pyvenv.cfg"), "home = /usr/bin\n").unwrap();
+        fs::create_dir(venv.join("lib/python3.12/site-packages/ferlie-0.8.1.dist-info")).unwrap();
         assert_eq!(
             package_manager(&executable, None, None),
             Some("your Python package manager")
         );
+    }
+
+    #[test]
+    fn only_cargo_installs_count_as_cargos() {
+        let home = tempfile::tempdir().unwrap();
+        assert!(!cargo_installed(home.path()));
+        let record = |list: &str| fs::write(home.path().join(".crates.toml"), list).unwrap();
+        record("[v1]\n\"bat 0.24.0 (registry+https://github.com/rust-lang/crates.io-index)\" = [\"bat\"]\n");
+        assert!(!cargo_installed(home.path()));
+        record("[v1]\n\"ferlie 0.8.1 (registry+https://github.com/rust-lang/crates.io-index)\" = [\"ferlie\"]\n");
+        assert!(cargo_installed(home.path()));
     }
 }
