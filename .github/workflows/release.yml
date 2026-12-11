@@ -78,7 +78,9 @@ jobs:
           for asset in linux-x86_64 linux-arm64 macos-x86_64 macos-arm64; do
             sha256sum -c "$asset.sha256"
           done
+      # Provenance is extra. A Sigstore outage must not block the release.
       - uses: actions/attest-build-provenance@v3
+        continue-on-error: true
         with:
           subject-path: |
             dist/linux-x86_64
