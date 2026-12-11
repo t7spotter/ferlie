@@ -324,6 +324,22 @@ fn stable_version(text: &str) -> Option<[u64; 3]> {
     numbers.next().is_none().then_some(version)
 }
 
+/// Whether pip recorded a Ferlie install under `root`, such as `~/.local` for `pip install --user`.
+fn pip_record(root: &Path) -> bool {
+    let entries = |directory: PathBuf| fs::read_dir(directory).into_iter().flatten().flatten();
+    ["lib", "lib64"]
+        .into_iter()
+        .flat_map(|lib| entries(root.join(lib)))
+        .filter(|python| python.file_name().as_bytes().starts_with(b"python"))
+        .flat_map(|python| ["site-packages", "dist-packages"].map(|dir| python.path().join(dir)))
+        .flat_map(entries)
+        .any(|entry| {
+            let name = entry.file_name();
+            let name = name.as_bytes();
+            name.starts_with(b"ferlie-") && name.ends_with(b".dist-info")
+        })
+}
+
 /// Names the package manager that owns an executable, if any.
 fn package_manager(path: &Path, cargo_bin: Option<&Path>) -> Option<&'static str> {
     let text = path.as_os_str().as_bytes();
@@ -344,9 +360,10 @@ fn package_manager(path: &Path, cargo_bin: Option<&Path>) -> Option<&'static str
     } else if path
         .parent()
         .and_then(Path::parent)
-        .is_some_and(|root| root.join("pyvenv.cfg").is_file())
+        .is_some_and(|root| root.join("pyvenv.cfg").is_file() || pip_record(root))
     {
-        // pip, pipx, uv tool, and uvx all install into a virtual environment.
+        // pip, pipx, uv tool, and uvx install into a virtual environment, or beside
+        // an install record when pip puts the script in a shared or per-user bin folder.
         Some("your Python package manager")
     } else if (path.starts_with("/usr") && !path.starts_with("/usr/local"))
         || path.starts_with("/bin")
@@ -550,6 +567,21 @@ mod tests {
                 "{path}"
             );
         }
+    }
+
+    #[test]
+    fn pip_installs_outside_a_virtual_environment_are_left_to_pip() {
+        let root = tempfile::tempdir().unwrap();
+        let executable = root.path().join(".local/bin/ferlie");
+        fs::create_dir_all(executable.parent().unwrap()).unwrap();
+        let packages = root.path().join(".local/lib/python3.12/site-packages");
+        fs::create_dir_all(packages.join("other-1.0.dist-info")).unwrap();
+        assert_eq!(package_manager(&executable, None), None);
+        fs::create_dir(packages.join("ferlie-0.8.0.dist-info")).unwrap();
+        assert_eq!(
+            package_manager(&executable, None),
+            Some("your Python package manager")
+        );
     }
 
     #[test]

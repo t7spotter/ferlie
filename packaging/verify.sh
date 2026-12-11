@@ -54,6 +54,9 @@ case $channel in
         python3 -m venv "$work/venv"
         "$work/venv/bin/pip" install --no-index --find-links out/wheels "ferlie==$version"
         check "$work/venv/bin/ferlie" "your Python package manager"
+        # pip --user puts the script in a shared bin folder, beside the standalone installer's.
+        PYTHONUSERBASE="$work/user" python3 -m pip install --user --break-system-packages --no-index --find-links out/wheels "ferlie==$version"
+        check "$work/user/bin/ferlie" "your Python package manager"
         ;;
     formula-file)
         brew_path
