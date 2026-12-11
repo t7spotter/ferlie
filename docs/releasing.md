@@ -40,7 +40,7 @@ After the GitHub release exists, the same workflow repackages its verified binar
 | crates.io (`cargo binstall ferlie`) | `publish-crates` | Trusted Publisher, environment `crates-io` |
 | PyPI (`pipx`, `uv`, `uvx`) | `publish-pypi` | Trusted Publisher, environment `pypi` |
 | Homebrew tap `t7spotter/homebrew-ferlie` | `publish-homebrew` | `HOMEBREW_TAP_DEPLOY_KEY` in environment `homebrew`: the private half of a write deploy key on the tap repository only |
-| AUR `ferlie-bin` | `publish-aur` | `AUR_SSH_PRIVATE_KEY` in environment `aur`: a key used for this package only |
+| AUR `ferlie-bin` (off until the repository variable `AUR_PUBLISH` is `true`) | `publish-aur` | `AUR_SSH_PRIVATE_KEY` in environment `aur`: a key used for this package only |
 | mise | none | Reads the release assets directly: `mise use -g 'github:t7spotter/ferlie[bin=ferlie]'` |
 
 Wheels, the formula, and the PKGBUILD are installed and run on real runners (and in Arch Linux) before anything is published. `verify-channels` and `verify-aur` then install the published packages the way users do. Every publishing job skips work that is already done, so rerunning the failed jobs finishes a partial release.

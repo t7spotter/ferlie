@@ -2,7 +2,7 @@
 
 ## 0.8.0
 
-- Install Ferlie with your package manager: Homebrew (`brew install t7spotter/ferlie/ferlie`), `cargo binstall ferlie`, `pipx install ferlie`, `uv tool install ferlie`, `uvx ferlie`, mise, and the AUR (`ferlie-bin`). Each installs the same prebuilt native binary, and each package manager handles updates and removal.
+- Install Ferlie with your package manager: Homebrew (`brew install t7spotter/ferlie/ferlie`), `cargo binstall ferlie`, `pipx install ferlie`, `uv tool install ferlie`, `uvx ferlie`, and mise. Each installs the same prebuilt native binary, and each package manager handles updates and removal.
 - Leave updates to mise, pip, pipx, and uv. Copies they install no longer check for updates, and `ferlie --update` names the package manager that owns the copy.
 
 ## 0.7.0

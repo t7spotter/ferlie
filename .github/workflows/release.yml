@@ -235,7 +235,9 @@ jobs:
             commit -m "Ferlie ${GITHUB_REF_NAME#v}"
           git push origin HEAD:main
 
+  # Set the repository variable AUR_PUBLISH to true once the AUR account and key exist.
   publish-aur:
+    if: vars.AUR_PUBLISH == 'true'
     needs: verify-aur-package
     runs-on: ubuntu-24.04
     environment: aur
@@ -266,7 +268,7 @@ jobs:
 
   # Installs the published packages the way users do and runs them.
   verify-channels:
-    needs: [publish-crates, publish-pypi, publish-homebrew, publish-aur]
+    needs: [publish-crates, publish-pypi, publish-homebrew]
     strategy:
       fail-fast: false
       matrix:
@@ -295,6 +297,7 @@ jobs:
           persist-credentials: false
       - run: sh packaging/verify.sh "${{ matrix.channel }}" "${GITHUB_REF_NAME#v}"
   verify-aur:
+    if: vars.AUR_PUBLISH == 'true'
     needs: publish-aur
     runs-on: ubuntu-24.04
     steps:
