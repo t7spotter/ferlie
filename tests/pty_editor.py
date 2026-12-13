@@ -406,14 +406,16 @@ class EditorPTY(unittest.TestCase):
         session.resize(120, 23)
         session.read(timeout=0.25)
         session.send(mouse(0, 50, 11, release=True))
-        command = b"""set -- $(stty size); printf 'SIZE_%s_%s\\n' "$1" "$2"\r"""
-        grown = session.send(command, stop=lambda data: b"SIZE_10_119" in data)
-        self.assertIn("SIZE_10_119", plain(grown))
+        # Ferlie repaints only the cells that changed, so a repeated line can arrive as
+        # fragments. Read the size from files instead of searching the screen updates.
+        grown, shrunk = self.work / "grown.size", self.work / "shrunk.size"
+        session.send(f"stty size > '{grown}'\r".encode())
+        session.assert_file(grown, b"10 119\n")
 
         # Release over the terminal grid should finish the resize.
         session.send(mouse(0, 60, 10) + mouse(0, 60, 18, release=True))
-        shrunk = session.send(command, stop=lambda data: b"SIZE_3_119" in data)
-        self.assertIn("SIZE_3_119", plain(shrunk))
+        session.send(f"stty size > '{shrunk}'\r".encode())
+        session.assert_file(shrunk, b"3 119\n")
         session.send(b"exit\r")
         session.send(click(22, 1))
         self.finish(session)
