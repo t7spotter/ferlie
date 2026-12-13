@@ -68,6 +68,6 @@ tmux can relay application OSC 52 writes when its clipboard policy and outer ter
 | Ghostty | A recognized `TERM=xterm-ghostty` enables enhanced key disambiguation. Terminal key mappings still apply. |
 | Windows Terminal | Run the Linux build via SSH or WSL. Use the terminal’s configured Paste shortcut. |
 | Common Linux terminals | Ctrl+Shift+V is a common terminal Paste shortcut. Mouse override and word-navigation sequences vary. |
-| tmux | Use its configured terminal type and a compatible outer terminal. See its clipboard documentation for OSC 52. |
+| tmux | Use its configured terminal type and a compatible outer terminal. See its clipboard documentation for OSC 52. tmux takes Ctrl+B as its prefix, so press Ctrl+B twice to reach Ferlie, or click **Files** and use the **View** menu. |
 
 See the [verification report](verification.md) for the combinations exercised in this workspace.

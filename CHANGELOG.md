@@ -1,5 +1,17 @@
 # Ferlie changelog
 
+## Unreleased
+
+- Browse a project without leaving the editor. `ferlie .`, or `ferlie PATH` with a folder, opens a **Files** tree. Click a folder to open or close it and a file to edit it. Folders are read only when you expand them, each listing stops at 4,096 entries, and changes made by other programs appear on their own. Dotfiles are shown. **Folder…** switches projects, and the **…** menu has **Refresh** and **Hide dotfiles**. **Ctrl+B** shows or hides the tree, and **File → Open folder…** does the same job as **Folder…**.
+- Read two files side by side. Drag a tab toward the left or right edge to split the editor, along a tab strip to reorder, or onto the other editor to move it. Each side keeps its own tabs, and each file keeps its caret, scroll position, and undo history. **View** has the same actions for the keyboard and for terminals without mouse reports: **Move tab to right split**, **Move tab to other group**, **Focus other group**, **Join groups**, and **Move tab left** and **right**. Opening a file that is already open jumps to its tab with your unsaved edits.
+- Run commands in a real shell below your code. **Ctrl+J**, or **Terminal** in the header, opens an interactive shell in the project folder. Keep editing while a command runs. **Hide** keeps the shell and its job running. **New** starts up to four shells, and **End**, **Copy**, and **Paste** manage them. Full-screen programs, colors, the mouse, bracketed paste, and 2,000 lines of scrollback work. Every key except **Ctrl+B**, **Ctrl+J**, and **F10** goes to the shell, and **F10** then **Enter** returns to the editor. Quitting asks before ending running shells.
+- Keep the shell tidy when things go wrong. Closing the terminal or dropping an SSH connection stops each shell and its foreground job, and still writes recovery drafts for unsaved files. A failed shell start leaves the editor as it was.
+- Fit small windows. Without room for two editors, the tree, and a terminal, the focused panel fills the work area and your layout returns when the window grows. Drag the **Files** or **Terminal** title or its divider to resize, and use the panel scrollbars.
+- Keep tab buttons where they are. Every tab reserves room for its unsaved marker, so editing never moves a **×** under your pointer. Switching tabs keeps each file's own scroll position instead of jumping back to the caret.
+- Start as lightly as before. With both panels closed there is no directory reader and no shell process, and startup and typing match 0.8.2 within run-to-run noise. The static Linux x86_64 binary grows by about 270 KiB and first-frame memory by about 0.3 MiB.
+- Know that **Ctrl+B** and **Ctrl+J** now belong to Ferlie. Inside tmux, whose prefix is also Ctrl+B, press it twice or use the **Files** button.
+- Fix the shell menu cutting off its labels, and a folder showing an error when a file vanished while it was being listed. Guest shells also start on macOS libcs that reject `O_CLOEXEC` in `posix_openpt`.
+
 ## 0.8.2
 
 - Update and uninstall a standalone copy from any folder, including `/opt/homebrew/bin`, `~/.cargo/bin`, and a Python virtual environment's `bin`. Ferlie now treats a copy as managed only when the package manager's own records say so: Homebrew's Cellar, Cargo's install list, or pip's install record. If an earlier version refuses to update such a copy, run the installer again once.
