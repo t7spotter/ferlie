@@ -2163,7 +2163,10 @@ fn draw_overlay(
                 dialog.text(
                     x,
                     row,
-                    &clipped(label, width.saturating_sub(x + key.len() + 2)),
+                    &clipped(
+                        label,
+                        width.saturating_sub(x + if key.is_empty() { 1 } else { key.len() + 2 }),
+                    ),
                     style,
                 );
                 if !key.is_empty() {
@@ -2727,6 +2730,24 @@ mod tests {
             terminal.draw(|frame| render(frame, &mut app)).unwrap();
             assert!(before == controls(&app), "{width}×{height}");
         }
+    }
+
+    #[test]
+    fn menus_without_shortcuts_keep_their_labels_whole() {
+        let mut app = crate::app::tests::app(Vec::new());
+        app.act(Action::ShellNew);
+        app.act(Action::ShellMenu);
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        terminal.draw(|frame| render(frame, &mut app)).unwrap();
+        let screen: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(screen.contains("✓ Shell 1"), "shell label was clipped");
+        assert!(screen.contains("New shell"), "menu label was clipped");
     }
 
     #[test]
