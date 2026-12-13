@@ -104,17 +104,17 @@ Press **F6** to open Appearance and preview changes before you apply them. Choos
 
 ## Small, quick, careful
 
-- **Written in Rust.** One standalone binary. The Linux x86_64 build is about 4.7 MB, including the folder tree and the terminal.
-- **Fast to start.** About 8 ms to the first frame for a plain text file, and about 47 ms for a small source file with syntax highlighting. A 50 MiB file opens in about 140 ms.
-- **Light on resources.** About 5 MiB of memory at the first frame for a small file, and no measurable CPU use while idle.
-- **Responsive.** A keystroke takes about half a millisecond to appear in a small file and about 1.3 ms at the end of a 50 MiB file.
+- **Written in Rust.** One standalone binary. The Linux x86_64 release is about 4.8 MB, including the folder tree and the terminal.
+- **Fast to start.** About 7 ms to the first frame for a plain text file, and about 90 ms for a small source file with syntax highlighting. A 50 MiB file opens in about 170 to 190 ms.
+- **Light on resources.** About 3 MiB of memory at the first frame for a small file, and no measurable CPU use while idle.
+- **Responsive.** A keystroke takes about 0.7 ms to appear in a small file and about 2 ms at the end of a 50 MiB file.
 - **Panels cost nothing until you open them.** With the tree and the terminal closed there is no directory worker and no shell process. With a shell printing nonstop output, a typed character still reaches the editor in under a millisecond at the median. A folder with 5,000 entries shows its first rows in about 19 ms, and the listing stops at 4,096 entries per folder.
 - **Never waits for the network.** A standalone install checks GitHub for a new release in the background, at most once a day. It never delays opening or closing the editor and stays silent when you are offline. Turn it off with `update_check = false` or `FERLIE_NO_UPDATE_CHECK=1`.
 - **Safe saves.** Ferlie writes to a private temporary file in the same folder and replaces the original atomically. It keeps permissions, ownership, and extended attributes where it can. Before replacing a file, it compares it byte for byte with the text it last read or wrote, so a change made by another program is never overwritten silently. If the file changed, **Save as** keeps your draft in a separate file.
 - **Recovery for unsaved work.** If your terminal closes, your SSH connection drops, or Ferlie receives a termination signal, it exits and writes a private draft for every tab with unsaved changes. It tells you where the drafts are. This is not autosave: a `kill -9` or a power failure cannot be caught.
 - **Conservative with unusual files.** Hard-linked files open read-only, and special files, invalid UTF-8, and binary data are rejected instead of being risked. The tree marks symbolic links and does not follow a linked folder, so a loop cannot trap it.
 
-These numbers come from `tests/benchmark.py` run against a local release build of the workspace, with both panels closed except where noted, on a 4-vCPU Xeon Gold 6230R virtual machine. The same run of the 0.8.2 source from before the workspace changes measured about the same: startup times within 5 percent, small-file typing 0.06 ms apart, and a binary about 255 KiB smaller. Your hardware will differ. The [verification report](docs/verification.md) has the full table and the method.
+These numbers come from `tests/benchmark.py` run against a static musl release build, the kind the installer downloads, on a 4-vCPU Xeon Gold 6230R virtual machine, with both panels closed. The panel figures come from a separate glibc build. Built the same way and run side by side on the same day, the 0.8.2 source from before the workspace changes was indistinguishable from the workspace build within run-to-run noise. The workspace build is about 270 KiB larger and uses about 0.3 MiB more memory at the first frame. Your hardware will differ. The [verification report](docs/verification.md) has the full table and the method.
 
 ## How Ferlie compares
 
