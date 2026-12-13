@@ -504,6 +504,10 @@ class EditorPTY(unittest.TestCase):
         # New shell starts in the same folder and leaves the first one available.
         session.send(click(24, 15))
         session.send(b'exit 7\r')
+        # The label appears once Ferlie reaps the shell, which a slow runner may delay.
+        deadline = time.monotonic() + 8
+        while not re.search(r"· *exit *7", session.diagnosis()) and time.monotonic() < deadline:
+            session.read(timeout=0.2)
         self.assertRegex(session.diagnosis(), r"· *exit *7")
         session.send(click(15, 15) + b"\r")
         session.send(b'sleep 30\r')
