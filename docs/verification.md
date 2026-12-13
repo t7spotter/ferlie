@@ -2,7 +2,7 @@
 
 ## Workspace release check
 
-Verified on December 13, 2026 on Linux x86_64 (Ubuntu 24.04, kernel 6.8.0-151) with Rust 1.100.1 and the minimum Rust 1.88.0, from commit c89d95d plus the changelog and tmux note. tmux was 3.4. Nothing was published or tagged.
+Verified on December 13, 2026 on Linux x86_64 (Ubuntu 24.04, kernel 6.8.0-151) with Rust 1.100.1 and the minimum Rust 1.88.0, from commit 4318d4d, the 0.9.0 release commit. tmux was 3.4. Nothing was published or tagged.
 
 | Check | Result |
 | --- | --- |
@@ -15,6 +15,8 @@ Verified on December 13, 2026 on Linux x86_64 (Ubuntu 24.04, kernel 6.8.0-151) w
 | tmux 3.4 and X11 | The tmux, tmux hangup and X11 smoke tests passed. The X11 test ran under Xvfb |
 
 An earlier run in this pass failed nine update-check PTY tests. The cause was the test environment, not the editor: the build reads `FERLIE_NO_UPDATE_CHECK` at compile time, and the script had exported it before building. A clean rebuild passed every check above.
+
+In the final pass, the root debug PTY run failed `test_tab_press_selects_and_closes_during_rapid_editing` once. The editor printed nothing for four seconds after the last Ctrl+S, right after the package and multi-target builds. The test passed in 80 quiet isolated runs, in 30 runs beside six busy loops on four CPUs, and in three more full suite runs. The cause is not proven. A save stalled on a busy disk fits the evidence, and the four-second wait in the test may be too short on a loaded runner.
 
 Not repeated in this pass: the OpenSSH loopback hangup test. Native macOS and Linux ARM64 runs, GUI terminal emulators such as Terminal.app and iTerm2, and high-latency network filesystems remain unverified.
 
