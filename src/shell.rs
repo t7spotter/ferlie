@@ -359,7 +359,21 @@ impl Drop for Shell {
 }
 
 fn open_pty() -> io::Result<(File, File)> {
-    let descriptor = unsafe { libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC) };
+    let mut descriptor =
+        unsafe { libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC) };
+    // Some BSD-derived libcs, including macOS, accept only O_RDWR and O_NOCTTY.
+    // There the flag is set afterwards. A process spawned by another thread in
+    // between can briefly inherit the master, which only delays its hangup.
+    if descriptor < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::EINVAL) {
+        descriptor = unsafe { libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY) };
+        if descriptor >= 0
+            && unsafe { libc::fcntl(descriptor, libc::F_SETFD, libc::FD_CLOEXEC) } < 0
+        {
+            let error = io::Error::last_os_error();
+            unsafe { libc::close(descriptor) };
+            return Err(error);
+        }
+    }
     if descriptor < 0 {
         return Err(io::Error::last_os_error());
     }

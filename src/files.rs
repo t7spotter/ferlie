@@ -106,7 +106,12 @@ fn list(request: &Request) -> io::Result<Option<Listing>> {
             break;
         }
         let entry = entry?;
-        let kind = entry.file_type()?;
+        // Without d_type the kind needs an lstat, and the entry may vanish first.
+        let kind = match entry.file_type() {
+            Ok(kind) => kind,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
         listing.entries.push(Entry {
             name: entry.file_name(),
             directory: kind.is_dir(),
