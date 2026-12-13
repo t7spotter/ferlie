@@ -1,6 +1,6 @@
 # Ferlie changelog
 
-## Unreleased
+## 0.9.0
 
 - Browse a project without leaving the editor. `ferlie .`, or `ferlie PATH` with a folder, opens a **Files** tree. Click a folder to open or close it and a file to edit it. Folders are read only when you expand them, each listing stops at 4,096 entries, and changes made by other programs appear on their own. Dotfiles are shown. **Folder…** switches projects, and the **…** menu has **Refresh** and **Hide dotfiles**. **Ctrl+B** shows or hides the tree, and **File → Open folder…** does the same job as **Folder…**.
 - Read two files side by side. Drag a tab toward the left or right edge to split the editor, along a tab strip to reorder, or onto the other editor to move it. Each side keeps its own tabs, and each file keeps its caret, scroll position, and undo history. **View** has the same actions for the keyboard and for terminals without mouse reports: **Move tab to right split**, **Move tab to other group**, **Focus other group**, **Join groups**, and **Move tab left** and **right**. Opening a file that is already open jumps to its tab with your unsaved edits.
