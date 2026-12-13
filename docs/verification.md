@@ -1,5 +1,48 @@
 # Verification report
 
+## Workspace release check
+
+Verified on December 13, 2026 on Linux x86_64 (Ubuntu 24.04, kernel 6.8.0-151) with Rust 1.100.1 and the minimum Rust 1.88.0, from commit c89d95d plus the changelog and tmux note. tmux was 3.4. Nothing was published or tagged.
+
+| Check | Result |
+| --- | --- |
+| Formatting and Clippy | Passed with warnings treated as errors for all targets |
+| Rust tests | 58 passed on Rust 1.100.1 and on Rust 1.88.0. The new case checks that menus without shortcuts keep their labels whole |
+| Release target compile checks | Rust 1.88.0 checked `x86_64-apple-darwin`, `aarch64-apple-darwin`, `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` |
+| Package | `cargo package --locked` built and verified the 36-file package. It was not uploaded |
+| Real PTY interaction | The debug build passed 38 as `nobody`. The debug and release builds each passed 37 as root, with the unwritable-parent test skipped. The static musl release build passed 37 as root with the same skip |
+| Installer | 7 passed as root and 7 as `nobody` on the debug build, and 7 on the musl build |
+| tmux 3.4 and X11 | The tmux, tmux hangup and X11 smoke tests passed. The X11 test ran under Xvfb |
+
+An earlier run in this pass failed nine update-check PTY tests. The cause was the test environment, not the editor: the build reads `FERLIE_NO_UPDATE_CHECK` at compile time, and the script had exported it before building. A clean rebuild passed every check above.
+
+Not repeated in this pass: the OpenSSH loopback hangup test. Native macOS and Linux ARM64 runs, GUI terminal emulators such as Terminal.app and iTerm2, and high-latency network filesystems remain unverified.
+
+### Static build against the 0.8.2 baseline
+
+Measured on the same four-vCPU Intel Xeon Gold 6230R machine. Both builds were `cargo build --locked --release --target x86_64-unknown-linux-musl` with Rust 1.100.1, the kind of binary the installer downloads. `tests/benchmark.py` ran three times per build, alternating baseline and workspace, with both panels closed. The baseline is commit 03244f7. Each cell shows the lowest and highest of the three medians.
+
+| Measurement | 0.8.2 baseline | Workspace |
+| --- | ---: | ---: |
+| Binary size | 4,535,848 bytes | 4,814,376 bytes |
+| Startup, plain text | 10.66–14.8 | 6.99–12.82 |
+| Startup, 49-byte Rust source | 103.95–138.8 | 97.6–141.84 |
+| Startup, 50 MiB file | 205.9–279.19 | 191.19–254.01 |
+| Startup, 8 MiB single-line file | 67.12–87.95 | 70.57–96.34 |
+| First-frame memory, small file (MiB) | 2.59–2.59 | 2.85–2.85 |
+| First-frame memory, 50 MiB file (MiB) | 67.05–67.05 | 67.32–67.32 |
+| Typing in a small file (ms) | 0.62–1.31 | 0.48–0.97 |
+| Typing at the end of a 50 MiB file (ms) | 1.22–1.76 | 1.06–2.02 |
+| Typing at the end of an 8 MiB non-ASCII line (ms) | 334.72–356.17 | 332.32–384.04 |
+| Typing at the end of a 900 KB wrapped line (ms) | 63.1–65.16 | 53.04–69.67 |
+| Typing at the top of a 19,000-line Rust file (ms) | 9.7–11.65 | 10.35–12.79 |
+| Edit and save, small file (ms) | 26.83–136.65 | 23.3–115.54 |
+| Edit and save, 50 MiB file (ms) | 532.16–701.85 | 619.6–854.5 |
+| Wheel scrolling a 50 MiB file (ms) | 1.15–2.83 | 0.94–1.6 |
+| Idle CPU over 5 s | 0.0 s | 0.0 s |
+
+The machine was noisier than on December 11, so every cell is slower than in the earlier tables, for the baseline as well. The two builds overlap on every row. The consistent differences are the binary, which is 278,528 bytes (6.1 percent) larger, and first-frame memory, which is 0.26 MiB higher. Saving the 50 MiB file was 23 percent slower at the median in this run, but the ranges overlap and the December 12 glibc comparison measured the workspace faster. A rerun on a quiet machine would settle it.
+
 ## Workspace panel shortcuts
 
 Verified on December 12, 2026 on Linux x86_64. Formatting, Clippy, and the locked release build passed. Both Rust 1.100.1 and Rust 1.88.0 passed 57 Rust tests. All seven installer tests passed. The PTY suite passed all 38 cases as `nobody` and 37 as root, where one permission case was skipped.
