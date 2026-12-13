@@ -1,6 +1,6 @@
 """Scripted demos. Each scene drives the real editor; nothing is mocked.
 
-Usage: python3 scenes.py SCENE [SCENE ...]   (scenes: hero mouse files find look)
+Usage: python3 scenes.py SCENE [SCENE ...]   (scenes: hero mouse files find look workspace terminal)
 """
 
 import sys
@@ -21,9 +21,9 @@ def pos(text, line, col, top=2):
     return digits + 3 + col, top + line
 
 
-def session(name, args="", launch="direct", config=""):
+def session(name, args="", launch="direct", config="", cols=96, rows=26):
     return Session(name, WORK / name, FERLIE, fixtures.FILES, ferlie_args=args,
-                   launch=launch, config=config)
+                   launch=launch, config=config, cols=cols, rows=rows)
 
 
 def finish(s, name, hold=1.6):
@@ -43,64 +43,56 @@ APPEARANCE_APPLY = (14, 19)       # "Apply" button of the Appearance dialog
 TAB_ROW = 3
 
 
-def tab_cells(names, index):
-    """Cells of the name and the close mark of a tab with no unsaved marker."""
-    col = 2
+def tab_cells(names, index, origin=0):
+    """Cells of the name and the close mark of a tab. Every tab reserves room for
+    the unsaved marker, so a label is its name plus six cells."""
+    col = origin + 1
     for i, name in enumerate(names):
         if i == index:
-            return col + len(name) // 2, col + len(name) + 1
-        col += len(name) + 4
+            return col + 1 + len(name) // 2, col + len(name) + 4
+        col += len(name) + 6
     raise IndexError(index)
 
 
+def header_buttons(cols):
+    """Header cells of the Files and Terminal buttons at a given window width."""
+    return {"Files": cols - 38, "Terminal": cols - 29}
+
+
 def hero():
-    T = fixtures.SERVER_TOML
-    s = session("hero", launch="shell")
+    cols, rows = WIDE
+    s = session("hero", launch="shell", cols=cols, rows=rows)
     s.start(WORK / "hero" / "hero.mkv")
     s.wait(0.4)
-    s.type("ferlie server.toml", delay=50, pause=0.3)
-    s.key("Return", pause=0.7)
+    s.type("ferlie .", delay=60, pause=0.3)
+    s.key("Return", pause=1.0)
 
-    s.caption("`Click` to place the caret. `Double-click` to select a word.")
-    s.multiclick(*pos(T, 5, 10), 2, pause=0.3)
-    s.type("8", pause=0.5)
+    s.caption("`Click` a file in the tree to open it.")
+    s.click(8, 10, pause=0.8)                      # server.toml
 
-    s.caption("`Drag` to select. Cut and paste with the keys you know.")
-    s.drag(*pos(T, 16, 0), *pos(T, 17, 0), dx0=0.3, dx1=0.3, duration=0.6, pause=0.3)
-    s.key("ctrl+x", pause=0.4)
-    s.click(*pos(T, 14, 0), dx=0.3, pause=0.2)
-    s.key("ctrl+v", pause=0.8)
+    s.caption("`Double-click` a word and type. No modes, no setup.")
+    s.multiclick(40, 7, 2, pause=0.4)              # the 4 in "workers = 4"
+    s.type("8", pause=0.7)
 
-    s.caption("`F4` finds and replaces. Matches light up as you type.")
-    s.key("F4", pause=0.3)
-    s.type("staging", delay=60, pause=0.7)
-    s.key("Tab", pause=0.1)
-    s.type("production", delay=40, pause=0.4)
-    s.key("Tab", "Tab", "Tab", pause=0.3, delay=60)
-    s.key("Return", pause=0.8)
-    s.key("Escape", pause=0.2)
+    s.caption("Open a second file. `Drag` its tab to the edge to split.")
+    s.click(8, 9, pause=0.9)                       # notes.md
+    x, _ = tab_cells(["server.toml", "notes.md"], 1, origin=25)
+    s.drag(x, TAB_ROW, 96, 10, dx0=0.5, dx1=0.5, duration=0.8, hold=0.9, pause=0.8)
 
-    s.caption("Open files with live path completion.")
-    s.key("ctrl+o", pause=0.2)
-    s.type("~/webapp/", delay=50, pause=0.6)
-    s.type("d", pause=0.4)
-    s.key("Tab", pause=0.3)
-    s.key("Return", pause=0.7)
+    s.caption("`Ctrl+J` opens a shell. Run a command and keep typing.")
+    s.key("ctrl+j", pause=0.9)
+    s.type("bash check.sh", delay=50, pause=0.3)
+    s.key("Return", pause=0.5)
+    s.click(95, 10, pause=0.3)                     # end of the last bullet in notes.md
+    s.key("End", pause=0.1)
+    s.key("Return", pause=0.1)
+    s.type("- logs:   `relay.log`", delay=50, pause=0.9)
 
-    s.caption("Themes and accent colors, previewed live.")
-    s.key("F6", pause=0.5)
-    s.key("Right", pause=0.7)
-    s.key("Left", pause=0.2)
-    s.key("Down", pause=0.2)
-    s.key("Right", pause=0.4)
-    s.key("Right", pause=0.5)
-    s.click(*APPEARANCE_APPLY, pause=0.6)
-
-    s.caption("`Ctrl+S` saves. `Ctrl+Q` quits.")
-    s.click(tab_cells(["server.toml", "deploy.sh"], 0)[0], TAB_ROW, pause=0.2)
-    s.key("ctrl+s", pause=0.8)
-    s.key("ctrl+q", pause=0.3)
-    finish(s, "hero", hold=0.8)
+    s.caption("`Ctrl+S` saves. Both files, one window.")
+    s.key("ctrl+s", pause=0.7)
+    s.click(40, 7, pause=0.3)                      # back to server.toml
+    s.key("ctrl+s", pause=1.0)
+    finish(s, "hero", hold=1.0)
 
 
 def mouse():
@@ -219,19 +211,113 @@ def look():
     finish(s, "look", hold=1.2)
 
 
+def snap(s, name):
+    """Debug aid: FERLIE_SNAP=DIR saves a still of the screen at this point."""
+    folder = __import__("os").environ.get("FERLIE_SNAP")
+    if folder:
+        s.snapshot(Path(folder) / f"{name}.png")
+
+
+# Workspace scenes use a wider window so two editors and a file tree fit side by side.
+WIDE = (104, 28)
+FILE_ROW = {"webapp": 4, "src": 5}   # rows of the file tree at the first frame
+
+
+def workspace():
+    cols, rows = WIDE
+    s = session("workspace", ".", cols=cols, rows=rows)
+    s.start(WORK / "workspace" / "workspace.mkv")
+    s.caption("`ferlie .` opens the folder as a tree.")
+    s.wait(1.8)
+    s.caption("Click a folder to open it. Click a file to edit it.")
+    s.click(8, 5, pause=0.8)                       # expand src
+    s.click(8, 11, pause=0.9)                      # server.toml (src adds a row)
+    s.click(8, 10, pause=0.9)                      # notes.md
+    snap(s, "ws1")
+
+    s.caption("`Drag` a tab to the edge to split the editor.")
+    names = ["server.toml", "notes.md"]
+    x, _ = tab_cells(names, 1, origin=25)
+    s.drag(x, TAB_ROW, 96, 10, dx0=0.5, dx1=0.5, duration=0.8, hold=1.1, pause=0.9)
+    snap(s, "ws2")
+
+    s.caption("Click either side and type. Each file keeps its own place.")
+    s.multiclick(40, 8, 2, pause=0.4)              # the 4 in "workers = 4"
+    s.type("8", pause=0.5)
+    s.click(95, 10, pause=0.3)                     # past the end of the last bullet
+    s.key("End", pause=0.1)
+    s.key("Return", pause=0.1)
+    s.type("- logs:   `relay.log`", delay=50, pause=0.7)
+    snap(s, "ws3")
+
+    s.caption("Drag the divider to give a file more room.")
+    s.drag(64, 9, 52, 9, dx0=0.5, dx1=0.5, duration=0.7, hold=0.3, pause=0.8)
+    s.drag(52, 9, 66, 9, dx0=0.5, dx1=0.5, duration=0.8, hold=0.3, pause=0.7)
+
+    s.caption("`Ctrl+B` hides the tree.")
+    s.key("ctrl+b", pause=1.0)
+    snap(s, "ws4")
+    finish(s, "workspace", hold=1.2)
+
+
+def terminal():
+    cols, rows = WIDE
+    s = session("terminal", "server.toml", cols=cols, rows=rows)
+    s.start(WORK / "terminal" / "terminal.mkv")
+    s.wait(0.7)
+
+    s.caption("`Ctrl+J` opens a shell in your project folder.")
+    s.key("ctrl+j", pause=1.0)
+    s.type("bash check.sh", delay=55, pause=0.4)
+    s.key("Return", pause=0.6)
+
+    s.caption("Click back into the editor. The command keeps running.")
+    s.multiclick(15, 7, 2, pause=0.4)              # the 4 in "workers = 4"
+    s.type("8", pause=0.5)
+    s.multiclick(18, 8, 2, pause=0.4)              # 1500 in timeout_ms
+    s.type("2000", delay=70, pause=0.6)
+    snap(s, "tm1")
+    s.wait(1.2)
+    s.key("ctrl+s", pause=1.0)
+    snap(s, "tm2")
+
+    s.caption("`Hide` puts it away. The shell stays alive.")
+    s.click(cols - 3, 19, pause=0.9)
+    s.click(header_buttons(cols)["Terminal"], 1, pause=1.0)
+
+    s.caption("`New` starts another shell. Switch between them by name.")
+    s.click(23, 19, pause=0.8)
+    s.type("ls", delay=70, pause=0.3)
+    s.key("Return", pause=0.8)
+    s.click(14, 19, pause=0.9)                     # open the session list
+    snap(s, "tm3")
+    s.click(14, 16, pause=1.4)                     # back to Shell 1 and its output
+    snap(s, "tm4")
+    finish(s, "terminal", hold=1.2)
+
+
 def screenshot():
-    """A still of the current interface for docs/editor.png."""
-    s = session("shot", "server.toml")
+    """A still of the workspace for docs/editor.png and the social preview."""
+    cols, rows = WIDE
+    s = session("shot", ".", cols=cols, rows=rows)
     s.start(WORK / "shot" / "shot.mkv")
+    s.wait(0.5)
+    s.click(8, 10, pause=0.4)                      # server.toml
+    s.click(8, 9, pause=0.4)                       # notes.md
+    x, _ = tab_cells(["server.toml", "notes.md"], 1, origin=25)
+    s.drag(x, TAB_ROW, 96, 10, dx0=0.5, dx1=0.5, duration=0.6, hold=0.2, pause=0.5)
+    s.key("ctrl+j", pause=0.8)
+    s.type("bash check.sh", delay=30, pause=0.2)
+    s.key("Return", pause=7.0)                     # let the whole run finish
+    s.click(80, 7, pause=0.3)
+    s.park(cols - 6, rows - 3)
     s.wait(0.4)
-    s.click(*pos(fixtures.SERVER_TOML, 4, 20), pause=0.3)
-    s.key("ctrl+f", pause=0.4)
-    s.type("staging", delay=50, pause=0.8)
     s.snapshot(OUT.parent / "editor.png")
     s.stop()
 
 
-SCENES = {"hero": hero, "mouse": mouse, "files": files, "find": find, "look": look, "screenshot": screenshot}
+SCENES = {"hero": hero, "mouse": mouse, "files": files, "find": find, "look": look,
+          "workspace": workspace, "terminal": terminal, "screenshot": screenshot}
 
 if __name__ == "__main__":
     for name in sys.argv[1:]:

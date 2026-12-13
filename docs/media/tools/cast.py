@@ -97,7 +97,7 @@ def main(out):
     except ChildProcessError:
         pass
     header = {"version": 2, "width": COLS, "height": ROWS, "timestamp": int(time.time()),
-              "title": "Ferlie 0.7.0 editing server.toml", "env": {"TERM": "xterm-256color"}}
+              "title": "Ferlie editing server.toml", "env": {"TERM": "xterm-256color"}}
     with open(out, "w") as f:
         f.write(json.dumps(header) + "\n")
         for event in events:

@@ -63,7 +63,7 @@ class Session:
         self.prepare_home()
         env = dict(ENV, HOME=str(self.home), XDG_CONFIG_HOME=str(self.home / ".config"),
                    XDG_STATE_HOME=str(self.home / ".state"), FERLIE_NO_UPDATE_CHECK="1",
-                   TERM="xterm-256color", COLORTERM="truecolor")
+                   TERM="xterm-256color", COLORTERM="truecolor", SHELL="/bin/bash")
         self.env = env
         sh("xsetroot", "-solid", ROOT)
         # The first launch reveals the exact window size, which we need for ffmpeg.
@@ -189,7 +189,7 @@ class Session:
             time.sleep(0.11)
         time.sleep(pause)
 
-    def drag(self, c0, r0, c1, r1, dx0=0.0, dx1=0.0, duration=0.9, pause=0.4):
+    def drag(self, c0, r0, c1, r1, dx0=0.0, dx1=0.0, duration=0.9, pause=0.4, hold=0.15):
         self.move(c0, r0, dx0, 0.5)
         time.sleep(0.12)
         self._click_mark("down")
@@ -204,7 +204,7 @@ class Session:
             e = t * t * (3 - 2 * t)
             self._warp(x0 + (x1 - x0) * e, y0 + (y1 - y0) * e)
             time.sleep(max(0, start + duration * t - time.time()))
-        time.sleep(0.15)
+        time.sleep(hold)
         sh("xdotool", "mouseup", "1")
         self._click_mark("up")
         time.sleep(pause)

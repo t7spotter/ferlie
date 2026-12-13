@@ -57,7 +57,24 @@ fn main() -> std::io::Result<()> {
 
 NOTES_MD = '''# Relay
 
-Small TCP relay. See `server.toml` for settings.
+Small TCP relay.
+
+- config: `server.toml`
+- deploy: `deploy.sh`
+- check:  `check.sh`
+'''
+
+CHECK_SH = '''#!/usr/bin/env bash
+# Check the relay settings before a deploy
+set -eu
+
+for step in "parse server.toml" "check upstream host" "verify tls" \\
+            "probe port 8080" "run smoke tests"; do
+    printf '%-22s' "$step"
+    sleep 1.1
+    echo "ok"
+done
+echo "All checks passed"
 '''
 
 FILES = {
@@ -65,5 +82,6 @@ FILES = {
     "webapp/deploy.sh": DEPLOY_SH,
     "webapp/.env": ENV_FILE,
     "webapp/notes.md": NOTES_MD,
+    "webapp/check.sh": CHECK_SH,
     "webapp/src/main.rs": MAIN_RS,
 }
