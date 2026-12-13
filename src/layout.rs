@@ -107,6 +107,25 @@ pub struct Scrollbar {
 }
 
 impl Scrollbar {
+    pub fn new(height: usize, total: usize, max_offset: usize, offset: usize) -> Option<Self> {
+        if height < 2 || max_offset == 0 {
+            return None;
+        }
+        let minimum = if height >= 4 { 2 } else { 1 };
+        let length = scale(total - max_offset, height, total).clamp(minimum, height - 1);
+        let start = scale(offset.min(max_offset), height - length, max_offset);
+        Some(Self {
+            start,
+            length,
+            height,
+            max_offset,
+        })
+    }
+
+    pub fn contains(self, row: usize) -> bool {
+        (self.start..self.start + self.length).contains(&row)
+    }
+
     pub fn offset(self, row: usize, grab: usize) -> usize {
         let travel = self.height - self.length;
         let row = row.saturating_sub(grab.min(self.length - 1)).min(travel);
@@ -573,25 +592,15 @@ impl View {
         let wrap = self.cache_key.expect("view prepared").2;
         let last = self.last_top(doc, geo.rows);
         let max_offset = self.scroll_offset(doc, last, wrap);
-        if max_offset == 0 {
-            return None;
-        }
         let total = wrap.map_or(doc.text().len_lines(), |width| {
             doc.text().len_lines() * width + doc.text().len_chars()
         });
-        let minimum = if geo.rows >= 4 { 2 } else { 1 };
-        let length = scale(total - max_offset, geo.rows, total).clamp(minimum, geo.rows - 1);
-        let start = scale(
+        Scrollbar::new(
+            geo.rows,
+            total,
+            max_offset,
             self.scroll_offset(doc, self.top.min(last), wrap),
-            geo.rows - length,
-            max_offset,
-        );
-        Some(Scrollbar {
-            start,
-            length,
-            height: geo.rows,
-            max_offset,
-        })
+        )
     }
 
     pub fn scroll_to_offset(&mut self, doc: &Document, geo: Geometry, offset: usize) {

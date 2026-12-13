@@ -62,7 +62,7 @@ pub struct Location {
 }
 
 impl Location {
-    fn resolve(path: &Path) -> io::Result<Self> {
+    pub fn resolve(path: &Path) -> io::Result<Self> {
         let display = absolute(path)?;
         match fs::canonicalize(&display) {
             Ok(target) => {
@@ -241,8 +241,12 @@ fn open_regular(path: &Path, write: bool) -> io::Result<File> {
 
 pub fn open(path: &Path) -> io::Result<(Document, Location)> {
     let location = Location::resolve(path)?;
+    Ok((read(&location)?, location))
+}
+
+pub fn read(location: &Location) -> io::Result<Document> {
     let Some(stamp) = location.original else {
-        return Ok((Document::new(Rope::new(), false, false), location));
+        return Ok(Document::new(Rope::new(), false, false));
     };
     let file = open_regular(&location.target, false)?;
     let mut bytes = Vec::new();
@@ -279,7 +283,7 @@ pub fn open(path: &Path) -> io::Result<(Document, Location)> {
         .iter()
         .position(|&b| b == b'\n')
         .is_some_and(|at| at > 0 && text.as_bytes()[at - 1] == b'\r');
-    Ok((Document::new(Rope::from_str(text), crlf, bom), location))
+    Ok(Document::new(Rope::from_str(text), crlf, bom))
 }
 
 pub fn new_location(path: &Path) -> io::Result<Location> {
@@ -433,6 +437,7 @@ pub fn recover(doc: &Document) -> io::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use crate::document::Edit;
     use std::os::unix::fs::symlink;
 

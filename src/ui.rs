@@ -1,3 +1,4 @@
+use crate::workspace::{Divider, Focus, Panel};
 mod appearance;
 
 const PATH_SUGGESTION_ROWS: usize = 6;
@@ -265,7 +266,9 @@ const HELP: &[HelpGroup] = &[
         &[
             ("Ctrl+O", "Open a file in a tab"),
             ("Ctrl+S", "Save · Save as in File"),
-            ("Ctrl+Page Up / Down", "Switch tabs"),
+            ("Ctrl+Page Up / Down", "Switch tabs in the group"),
+            ("Drag tab label", "Reorder or split at an edge"),
+            ("Ctrl+B", "Show or hide the folder tree"),
             (NUMBERED_TAB_KEYS, "Jump to tab 1–10"),
             ("Ctrl+Q", "Quit"),
         ],
@@ -287,6 +290,8 @@ const HELP: &[HelpGroup] = &[
             ("F6", "Appearance"),
             ("View → Minimap", "File overview"),
             ("F2", "Toggle mouse capture"),
+            ("Ctrl+J", "Open or hide the shell panel"),
+            ("F10 in shell", "Ferlie menu · Focus editor"),
             ("Terminal Paste", "Paste over SSH"),
             ("F1 / Esc", "Help / close dialog"),
         ],
@@ -511,6 +516,20 @@ fn draw_header(buffer: &mut Buffer, app: &mut App, palette: &Palette) {
 
     // The title reads like a path: the folder in muted ink, then the filename.
     // While the tab bar shows the name, only the folder is repeated here.
+    if width >= 78 {
+        for (label, action) in [(" Terminal ", Action::Terminal), (" Files ", Action::Files)] {
+            limit -= label.len();
+            put(
+                buffer,
+                limit,
+                title_row,
+                label.len(),
+                label,
+                palette.bar.patch(palette.accent),
+            );
+            hit(&mut app.hits, limit, title_row, label.len(), action);
+        }
+    }
     let tab = app.tab();
     let tabs_visible = app.geo.top > header && width >= 7;
     // Menu labels carry their own leading space, which is the gap before them.
@@ -532,13 +551,11 @@ fn draw_header(buffer: &mut Buffer, app: &mut App, palette: &Palette) {
         }
     } else {
         let close_width = if available >= 3 { 2 } else { 0 };
-        let dirty_width = if tab.doc.dirty() && available - close_width >= 3 {
-            2
-        } else {
-            0
-        };
+        let name = tab.name();
+        let name = clean(&name);
+        let dirty_width = 2 * usize::from(available - close_width >= name.width() + 2);
         let text_room = available - dirty_width - close_width;
-        let name = clipped(&clean(&tab.name()), text_room);
+        let name = clipped(&name, text_room);
         let name_width = name.width();
         let padding = usize::from(name_width > 0 && name_width + 2 <= text_room);
         let label_width = name_width + dirty_width + close_width + 2 * padding;
@@ -565,7 +582,7 @@ fn draw_header(buffer: &mut Buffer, app: &mut App, palette: &Palette) {
             &name,
             palette.filename,
         );
-        if dirty_width > 0 {
+        if tab.doc.dirty() && dirty_width > 0 {
             put(
                 buffer,
                 x + padding + name_width + 1,
@@ -585,6 +602,16 @@ fn draw_header(buffer: &mut Buffer, app: &mut App, palette: &Palette) {
                 " ×",
                 palette.filename,
             );
+            if tab.doc.dirty() && dirty_width == 0 {
+                put(
+                    buffer,
+                    close_x,
+                    title_row,
+                    1,
+                    "●",
+                    palette.filename.patch(palette.modified),
+                );
+            }
             hit(
                 &mut app.hits,
                 close_x,
@@ -594,34 +621,35 @@ fn draw_header(buffer: &mut Buffer, app: &mut App, palette: &Palette) {
             );
         }
     }
-
-    if app.geo.top == header {
-        return;
-    }
-    fill(buffer, rect(0, header, width, 1), palette.bar);
-    if width >= 7 {
-        draw_tabs(buffer, app, palette, header);
-    }
 }
 
 /// Tabs are as wide as their names. The visible window grows around the active tab
 /// one neighbour at a time, so it keeps context on both sides when it can.
-fn draw_tabs(buffer: &mut Buffer, app: &mut App, palette: &Palette, y: usize) {
+fn draw_tabs(buffer: &mut Buffer, app: &mut App, palette: &Palette, group: usize, area: Rect) {
     const MAX_NAME: usize = 24;
-    let width = app.geo.width;
-    let count = app.tabs.len();
-    let active = app.active;
-    let names: Vec<String> = app
+    let y = usize::from(area.y);
+    let origin = usize::from(area.x);
+    let width = usize::from(area.right());
+    let group_index = group;
+    let group = &app.workspace.groups[group];
+    let count = group.tabs.len();
+    let active = group
         .tabs
         .iter()
-        .map(|tab| clean(&tab.name()).into_owned())
-        .collect();
-    let dirty: Vec<bool> = app.tabs.iter().map(|tab| tab.doc.dirty()).collect();
-    let natural =
-        |index: usize| names[index].width().min(MAX_NAME) + 4 + 2 * usize::from(dirty[index]);
+        .position(|&id| id == group.selected)
+        .unwrap();
+    let name = |index: usize| clean(&app.tabs[&group.tabs[index]].name()).into_owned();
+    let dirty = |index: usize| app.tabs[&group.tabs[index]].doc.dirty();
+    fill(
+        buffer,
+        rect(origin, y, usize::from(area.width), 1),
+        palette.bar,
+    );
+    // Reserve the dirty marker on every tab so editing cannot shift click targets.
+    let natural = |index: usize| name(index).width().min(MAX_NAME) + 6;
     let arrows =
         |first: usize, last: usize| 2 * usize::from(first > 0) + 2 * usize::from(last < count);
-    let room = width - 1;
+    let room = usize::from(area.width) - 1;
     let (mut first, mut last) = (active, active + 1);
     let mut used = natural(active);
     loop {
@@ -640,15 +668,36 @@ fn draw_tabs(buffer: &mut Buffer, app: &mut App, palette: &Palette, y: usize) {
             break;
         }
     }
-    // When even the active tab does not fit, it alone is shown, clipped.
+    // Clip the active label before taking space from overflow and close controls.
     let compact = used + arrows(first, last) > room;
-    let mut x = 1;
-    if !compact && first > 0 {
-        put(buffer, x, y, 2, "‹ ", palette.bar.patch(palette.quiet));
-        hit(&mut app.hits, x, y, 2, Action::PrevTab);
-        x += 2;
+    let arrow_width = if compact && room < 10 { 1 } else { 2 };
+    let close_label = if compact { "× " } else { " × " };
+    let tab_room = room - arrows(first, last) / 2 * arrow_width;
+    let marker_width = if compact && tab_room < 6 { 0 } else { 2 };
+    let mut x = origin + 1;
+    if app.workspace.split() && group.selected == app.active && app.workspace.focus == Focus::Editor
+    {
+        put(buffer, origin, y, 1, "▸", palette.bar.patch(palette.accent));
     }
-    for index in first..last {
+    if first > 0 {
+        put(
+            buffer,
+            x,
+            y,
+            arrow_width,
+            "‹ ",
+            palette.bar.patch(palette.quiet),
+        );
+        hit(
+            &mut app.hits,
+            x,
+            y,
+            arrow_width,
+            Action::GroupTab(group_index, false),
+        );
+        x += arrow_width;
+    }
+    for (index, &id) in group.tabs.iter().enumerate().take(last).skip(first) {
         let (style, close) = if index == active {
             (
                 palette.base.patch(palette.accent),
@@ -660,28 +709,41 @@ fn draw_tabs(buffer: &mut Buffer, app: &mut App, palette: &Palette, y: usize) {
                 palette.bar.patch(palette.quiet),
             )
         };
-        let dot = if dirty[index] { " ●" } else { "" };
+        let marker = match (marker_width, dirty(index)) {
+            (0, _) => "",
+            (_, true) => " ●",
+            (_, false) => "  ",
+        };
         let budget = if compact {
-            room.saturating_sub(4 + dot.width())
+            tab_room.saturating_sub(1 + close_label.width() + marker_width)
         } else {
             MAX_NAME
         };
-        let name = clipped(&names[index], budget);
-        let label = if name.is_empty() {
-            String::new()
-        } else {
-            format!(" {name}{dot}")
-        };
+        let name = clipped(&name(index), budget);
+        let label = format!(" {name}{marker}");
         let drawn = put(buffer, x, y, width - x, &label, style);
-        hit(&mut app.hits, x, y, drawn, Action::Tab(index));
+        hit(&mut app.hits, x, y, drawn, Action::Tab(id));
         x += drawn;
-        let drawn = put(buffer, x, y, width - x, " × ", close);
-        hit(&mut app.hits, x, y, drawn.min(3), Action::CloseTabAt(index));
+        let drawn = put(buffer, x, y, width - x, close_label, close);
+        hit(&mut app.hits, x, y, drawn.min(3), Action::CloseTabAt(id));
         x += drawn;
     }
-    if !compact && last < count && x + 2 <= width {
-        put(buffer, x, y, 2, " ›", palette.bar.patch(palette.quiet));
-        hit(&mut app.hits, x, y, 2, Action::NextTab);
+    if last < count {
+        put(
+            buffer,
+            x,
+            y,
+            arrow_width,
+            "› ",
+            palette.bar.patch(palette.quiet),
+        );
+        hit(
+            &mut app.hits,
+            x,
+            y,
+            arrow_width,
+            Action::GroupTab(group_index, true),
+        );
     }
 }
 
@@ -692,6 +754,7 @@ fn overlaps(a: &Range<usize>, b: &Range<usize>) -> bool {
 fn draw_minimap(
     buffer: &mut Buffer,
     geo: Geometry,
+    origin: usize,
     palette: &Palette,
     map: &Minimap,
     visible: Range<usize>,
@@ -707,13 +770,17 @@ fn draw_minimap(
         } else {
             palette.bar.patch(palette.quiet)
         };
-        fill(buffer, rect(columns.start, y, columns.len(), 1), style);
-        put(buffer, columns.start, y, 1, "│", style);
+        fill(
+            buffer,
+            rect(origin + columns.start, y, columns.len(), 1),
+            style,
+        );
+        put(buffer, origin + columns.start, y, 1, "│", style);
         for (index, &dots) in dots.iter().enumerate().filter(|(_, dots)| **dots != 0) {
             let symbol = char::from_u32(0x2800 + u32::from(dots)).expect("Braille pattern");
             put(
                 buffer,
-                columns.start + 1 + index,
+                origin + columns.start + 1 + index,
                 y,
                 1,
                 symbol.encode_utf8(&mut [0; 4]),
@@ -723,11 +790,22 @@ fn draw_minimap(
     }
 }
 
-fn draw_document(buffer: &mut Buffer, app: &mut App, palette: &Palette) -> Option<(u16, u16)> {
-    let geo = app.geo;
-    let single_tab = app.tabs.len() == 1;
-    let dragging = app.dragging_scrollbar();
-    let tab = &mut app.tabs[app.active];
+fn draw_document(
+    buffer: &mut Buffer,
+    app: &mut App,
+    palette: &Palette,
+    id: usize,
+    origin: usize,
+) -> Option<(u16, u16)> {
+    let single_tab = app.workspace.groups[1].tabs.is_empty()
+        && app.workspace.groups[0].tabs.len() == 1
+        && origin == 0
+        && app.workspace.layout.files.is_empty()
+        && app.workspace.layout.terminal.is_empty();
+    let active = id == app.active;
+    let dragging = active && app.dragging_scrollbar();
+    let tab = app.tabs.get_mut(&id).unwrap();
+    let geo = tab.geo;
     let (caret, caret_x) = tab.view.caret(&tab.doc);
     let rows = tab.view.rows(&tab.doc, geo.rows);
     let visible = rows
@@ -738,7 +816,9 @@ fn draw_document(buffer: &mut Buffer, app: &mut App, palette: &Palette) -> Optio
     let selected = tab.doc.selection().range();
     let brackets = tab.doc.matching_brackets();
     let query = match &app.overlay {
-        Some(Overlay::Prompt(prompt)) if prompt.kind.search() => prompt.fields[0].text.as_str(),
+        Some(Overlay::Prompt(prompt)) if active && prompt.kind.search() => {
+            prompt.fields[0].text.as_str()
+        }
         _ => "",
     };
     // While Find is open, the selection is the current match and gets its own style.
@@ -770,7 +850,7 @@ fn draw_document(buffer: &mut Buffer, app: &mut App, palette: &Palette) -> Optio
         } else {
             palette.base
         };
-        fill(buffer, rect(0, y, geo.width, 1), style);
+        fill(buffer, rect(origin, y, geo.width, 1), style);
         if geo.gutter > 0 {
             let label = if row.part == 0 {
                 (row.line + 1).to_string()
@@ -783,9 +863,16 @@ fn draw_document(buffer: &mut Buffer, app: &mut App, palette: &Palette) -> Optio
             } else {
                 palette.quiet
             };
-            put(buffer, x, y, geo.gutter - x, &label, style.patch(ink));
+            put(
+                buffer,
+                origin + x,
+                y,
+                geo.gutter - x,
+                &label,
+                style.patch(ink),
+            );
             if row == caret && unfilled && app.config.highlight_line && x > 0 {
-                put(buffer, 0, y, 1, "▸", style.patch(palette.accent));
+                put(buffer, origin, y, 1, "▸", style.patch(palette.accent));
             }
         }
         let line = tab.view.line(&tab.doc, row.line);
@@ -859,7 +946,7 @@ fn draw_document(buffer: &mut Buffer, app: &mut App, palette: &Palette) -> Optio
             if overlaps(&selected, &glyph.chars) {
                 ink = ink.patch(selection_ink);
             }
-            let col = geo.gutter + glyph.x.saturating_sub(left);
+            let col = origin + geo.gutter + glyph.x.saturating_sub(left);
             let available = glyph_end.min(right) - glyph.x.max(left);
             if glyph.text.is_empty() || glyph.x < left || glyph_end > right {
                 fill(buffer, rect(col, y, available, 1), ink);
@@ -874,7 +961,7 @@ fn draw_document(buffer: &mut Buffer, app: &mut App, palette: &Palette) -> Optio
             if let Some(x) = end_x.filter(|x| (left..right).contains(x)) {
                 fill(
                     buffer,
-                    rect(geo.gutter + x - left, y, 1, 1),
+                    rect(origin + geo.gutter + x - left, y, 1, 1),
                     style.patch(palette.selected),
                 );
             }
@@ -882,7 +969,7 @@ fn draw_document(buffer: &mut Buffer, app: &mut App, palette: &Palette) -> Optio
         if clipped_start && geo.gutter > 1 {
             put(
                 buffer,
-                geo.gutter - 1,
+                origin + geo.gutter - 1,
                 y,
                 1,
                 "‹",
@@ -892,7 +979,7 @@ fn draw_document(buffer: &mut Buffer, app: &mut App, palette: &Palette) -> Optio
         if clipped_end {
             put(
                 buffer,
-                geo.gutter + geo.text_width() - 1,
+                origin + geo.gutter + geo.text_width() - 1,
                 y,
                 1,
                 "›",
@@ -900,7 +987,7 @@ fn draw_document(buffer: &mut Buffer, app: &mut App, palette: &Palette) -> Optio
             );
         }
         if row == caret && (left..right).contains(&caret_x) {
-            cursor = Some(((geo.gutter + caret_x - left) as u16, y as u16));
+            cursor = Some(((origin + geo.gutter + caret_x - left) as u16, y as u16));
         }
     }
     let blank = single_tab
@@ -912,7 +999,7 @@ fn draw_document(buffer: &mut Buffer, app: &mut App, palette: &Palette) -> Optio
         draw_empty_state(buffer, &mut app.hits, geo, palette);
     }
     if let Some(map) = tab.view.minimap(&tab.doc, geo, app.config.tab_size) {
-        draw_minimap(buffer, geo, palette, map, visible);
+        draw_minimap(buffer, geo, origin, palette, map, visible);
     }
     if let Some(bar) = tab.view.scrollbar(&tab.doc, geo) {
         let columns = geo.scrollbar_columns();
@@ -930,7 +1017,7 @@ fn draw_document(buffer: &mut Buffer, app: &mut App, palette: &Palette) -> Optio
         };
         fill(
             buffer,
-            rect(columns.start, geo.top, columns.len(), geo.rows),
+            rect(origin + columns.start, geo.top, columns.len(), geo.rows),
             palette.bar,
         );
         for row in 0..geo.rows {
@@ -941,7 +1028,7 @@ fn draw_document(buffer: &mut Buffer, app: &mut App, palette: &Palette) -> Optio
             };
             put(
                 buffer,
-                columns.start,
+                origin + columns.start,
                 geo.top + row,
                 columns.len(),
                 symbol,
@@ -1082,7 +1169,24 @@ fn draw_footer(buffer: &mut Buffer, app: &mut App, palette: &Palette) {
         );
         return;
     }
-    let tab = &mut app.tabs[app.active];
+    if app.workspace.focus == Focus::Shell {
+        let (message, style) = status.unwrap_or_else(|| {
+            (
+                "Ctrl+J Hide terminal · F10 Menu".into(),
+                palette.bar.patch(palette.quiet),
+            )
+        });
+        put(
+            buffer,
+            x0,
+            y,
+            width - x0,
+            &clipped(&clean(&message), width - x0),
+            style,
+        );
+        return;
+    }
+    let tab = app.tabs.get_mut(&app.active).unwrap();
     let column = tab.view.column(&tab.doc);
     let tab = app.tab();
     let position = format!("Ln {}  Col {}", tab.doc.line(tab.doc.cursor()) + 1, column);
@@ -1583,23 +1687,31 @@ fn panel(area: Rect, top: usize, width: usize, height: usize, place: Place) -> R
     rect(x, y, w, h)
 }
 
-fn toggle_state(action: Action, config: &crate::config::Config) -> Option<bool> {
+fn toggle_state(
+    action: Action,
+    config: &crate::config::Config,
+    hide_dotfiles: bool,
+) -> Option<bool> {
     match action {
         Action::Numbers => Some(config.line_numbers),
         Action::Wrap => Some(config.word_wrap),
         Action::Mouse => Some(config.mouse),
         Action::Syntax => Some(config.syntax),
         Action::Minimap => Some(config.minimap),
+        Action::HideDotfiles => Some(hide_dotfiles),
         _ => None,
     }
 }
 
 /// Content width: padding, an optional check column, the label, and the shortcut.
-fn menu_width(kind: Menu, config: &crate::config::Config) -> usize {
-    let entries = kind.entries();
+fn menu_width(
+    entries: &[crate::app::MenuEntry],
+    config: &crate::config::Config,
+    hide_dotfiles: bool,
+) -> usize {
     let checks = entries
         .iter()
-        .any(|&(_, _, action)| toggle_state(action, config).is_some());
+        .any(|(_, _, action)| toggle_state(*action, config, hide_dotfiles).is_some());
     let label = entries
         .iter()
         .map(|(label, ..)| label.width())
@@ -1615,23 +1727,33 @@ fn menu_width(kind: Menu, config: &crate::config::Config) -> usize {
 }
 
 /// The pending confirmation's title, the files it concerns, and its buttons.
-fn confirmation(app: &App, pending: Pending) -> (String, Option<String>, [&'static str; 3]) {
+fn confirmation(app: &App, pending: Pending) -> (String, Option<String>, &'static [&'static str]) {
     let dirty: Vec<String> = app
         .tabs
-        .iter()
+        .values()
         .filter(|tab| tab.doc.dirty())
         .map(|tab| clean(&tab.name()).into_owned())
         .collect();
     match pending {
-        Pending::Close(index) => (
-            format!("Save changes to {}?", clean(&app.tabs[index].name())),
+        Pending::QuitShells => (
+            "End running shells and quit?".into(),
             None,
-            ["Save", "Discard", "Cancel"],
+            &["End and quit", "Cancel"],
+        ),
+        Pending::EndShell(index) => (
+            format!("End shell {}?", app.shells.sessions[index].number),
+            None,
+            &["End", "Cancel"],
+        ),
+        Pending::Close(index) => (
+            format!("Save changes to {}?", clean(&app.tabs[&index].name())),
+            None,
+            &["Save", "Discard", "Cancel"],
         ),
         Pending::Quit if dirty.len() > 1 => (
             format!("Save changes in {} tabs?", dirty.len()),
             Some(dirty.join(", ")),
-            ["Save all", "Discard all", "Cancel"],
+            &["Save all", "Discard all", "Cancel"],
         ),
         _ => (
             format!(
@@ -1639,7 +1761,7 @@ fn confirmation(app: &App, pending: Pending) -> (String, Option<String>, [&'stat
                 dirty.first().map_or("this file", String::as_str)
             ),
             None,
-            ["Save", "Discard", "Cancel"],
+            &["Save", "Discard", "Cancel"],
         ),
     }
 }
@@ -1854,6 +1976,10 @@ fn draw_overlay(
         });
         x.min(area_width.saturating_sub(width))
     };
+    let entries = match app.overlay.as_ref() {
+        Some(Overlay::Menu { kind, .. }) => kind.entries(app.workspace.split(), &app.shells),
+        _ => Vec::new(),
+    };
     let overlay = app.overlay.as_mut()?;
     let bounds = match overlay {
         Overlay::Prompt(prompt) => {
@@ -1896,23 +2022,29 @@ fn draw_overlay(
             )
         }
         Overlay::Menu { kind, .. } => {
-            let width = (menu_width(*kind, &app.config) + edge).min(area_width);
+            let width =
+                (menu_width(&entries, &app.config, app.files.hide_dotfiles) + edge).min(area_width);
             let action = match kind {
                 Menu::File => Action::FileMenu,
                 Menu::Edit => Action::EditMenu,
                 Menu::View => Action::ViewMenu,
+                Menu::Files => Action::FilesMenu,
+                Menu::Shells => Action::ShellMenu,
             };
             let x = menu_x(action, width, &app.hits);
-            let y = app
-                .geo
-                .header
-                .min(usize::from(area.height.saturating_sub(1)));
-            rect(
-                x,
-                y,
-                width,
-                (kind.entries().len() + edge).min(usize::from(area.height) - y),
-            )
+            let visible = if *kind == Menu::View {
+                entries.len().min(12)
+            } else {
+                entries.len()
+            };
+            let height = (visible + edge).min(usize::from(area.height));
+            let y = match kind {
+                Menu::Shells => usize::from(app.workspace.layout.terminal.y).saturating_sub(height),
+                Menu::Files => usize::from(app.workspace.layout.files.y) + 1,
+                _ => app.geo.header,
+            }
+            .min(usize::from(area.height.saturating_sub(1)));
+            rect(x, y, width, height.min(usize::from(area.height) - y))
         }
     };
     app.overlay_area = Some(bounds);
@@ -1959,8 +2091,8 @@ fn draw_overlay(
                 );
                 y += 1;
             }
-            if buttons_width(&labels) <= width {
-                dialog.buttons(height - 1, &labels, Some(*index), None, Action::Confirm);
+            if buttons_width(labels) <= width {
+                dialog.buttons(height - 1, labels, Some(*index), None, Action::Confirm);
             } else if height.saturating_sub(y) >= labels.len() {
                 // Stacked rather than shortened: a destructive label stays whole.
                 let rows = height - labels.len();
@@ -1983,12 +2115,8 @@ fn draw_overlay(
                 dialog.hit(1, height - 1, used, Action::Confirm(*index));
             }
         }
-        Overlay::Menu {
-            kind,
-            index,
-            offset,
-        } => {
-            let entries = kind.entries();
+        Overlay::Menu { index, offset, .. } => {
+            *index = (*index).min(entries.len().saturating_sub(1));
             let height = usize::from(inner.height).max(1);
             let width = usize::from(inner.width);
             if *index < *offset {
@@ -1997,11 +2125,15 @@ fn draw_overlay(
             if *index >= *offset + height {
                 *offset = *index + 1 - height;
             }
-            let checks = entries
+            let checks = entries.iter().any(|(_, _, action)| {
+                toggle_state(*action, &app.config, app.files.hide_dotfiles).is_some()
+            });
+            for (row, (label, &shortcut, &action)) in entries
                 .iter()
-                .any(|&(_, _, action)| toggle_state(action, &app.config).is_some());
-            for (row, &(label, shortcut, action)) in
-                entries.iter().skip(*offset).take(height).enumerate()
+                .map(|(label, shortcut, action)| (label.as_ref(), shortcut, action))
+                .skip(*offset)
+                .take(height)
+                .enumerate()
             {
                 let selected = *index == row + *offset;
                 let style = if selected {
@@ -2018,7 +2150,7 @@ fn draw_overlay(
                 }
                 let mut x = 1;
                 if checks {
-                    if toggle_state(action, &app.config) == Some(true) {
+                    if toggle_state(action, &app.config, app.files.hide_dotfiles) == Some(true) {
                         dialog.text(x, row, "✓", if selected { style } else { palette.accent });
                     }
                     x += 2;
@@ -2044,10 +2176,324 @@ fn draw_overlay(
                 }
                 dialog.hit(0, row, width, action);
             }
+            if *offset > 0 {
+                dialog.text(width.saturating_sub(1), 0, "↑", palette.quiet);
+            }
+            if *offset + height < entries.len() {
+                dialog.text(width.saturating_sub(1), height - 1, "↓", palette.quiet);
+            }
         }
         Overlay::Help { offset } => draw_help(&mut dialog, offset),
     }
     None
+}
+
+fn panel_button(
+    buffer: &mut Buffer,
+    hits: &mut Vec<Hit>,
+    area: Rect,
+    x: usize,
+    label: &str,
+    action: Action,
+    style: Style,
+) -> usize {
+    let room = usize::from(area.right()).saturating_sub(x);
+    if room < label.width() {
+        return 0;
+    }
+    let used = put(buffer, x, area.y.into(), room, label, style);
+    hit(hits, x, area.y.into(), used, action);
+    used
+}
+
+fn draw_panel_scrollbar(buffer: &mut Buffer, app: &App, palette: &Palette, panel: Panel) {
+    let area = app.workspace.layout.scrollbar(panel);
+    fill(buffer, area, palette.bar);
+    let Some((track, bar)) = app.panel_scrollbar(panel) else {
+        return;
+    };
+    for row in track.top()..track.bottom() {
+        let thumb = bar.contains(usize::from(row - track.y));
+        let ink = if thumb && app.dragging_panel_scrollbar(panel) {
+            palette.accent
+        } else {
+            palette.quiet
+        };
+        put(
+            buffer,
+            track.x.into(),
+            row.into(),
+            1,
+            if thumb { "█" } else { "│" },
+            palette.bar.patch(ink),
+        );
+    }
+}
+
+fn draw_files(buffer: &mut Buffer, app: &mut App, palette: &Palette) {
+    use crate::files::RowKind;
+    let area = app.workspace.layout.files;
+    if area.is_empty() {
+        return;
+    }
+    fill(buffer, area, palette.panel);
+    let style = palette.bar.patch(palette.accent);
+    let (x, y, width) = (
+        usize::from(area.x),
+        usize::from(area.y),
+        usize::from(area.width),
+    );
+    fill(buffer, rect(x, y, width, 1), palette.bar);
+    let title = if app.workspace.focus == Focus::Files {
+        "▸Files"
+    } else {
+        " Files"
+    };
+    put(buffer, x, y, width, title, style);
+    if width >= 11 {
+        panel_button(
+            buffer,
+            &mut app.hits,
+            area,
+            x + width - 5,
+            " Hide",
+            Action::Files,
+            style,
+        );
+    }
+    if width >= 19 {
+        panel_button(
+            buffer,
+            &mut app.hits,
+            area,
+            x + 7,
+            "Folder…",
+            Action::Folder,
+            style,
+        );
+    }
+    if width >= 22 {
+        panel_button(
+            buffer,
+            &mut app.hits,
+            area,
+            x + width - 8,
+            " … ",
+            Action::FilesMenu,
+            style,
+        );
+    }
+    let body = app.workspace.layout.panel_content(Panel::Files);
+    let width = usize::from(body.width);
+    let rows = usize::from(body.height);
+    app.files.scroll(0, rows);
+    let active = app
+        .tab()
+        .location
+        .as_ref()
+        .map(|location| location.display.clone());
+    for (index, row) in app
+        .files
+        .rows
+        .iter()
+        .enumerate()
+        .skip(app.files.offset)
+        .take(rows)
+    {
+        let y = y + 1 + index - app.files.offset;
+        let style = if index == app.files.selected {
+            palette.panel.patch(palette.selected)
+        } else {
+            palette.panel
+        };
+        fill(buffer, rect(x, y, width, 1), style);
+        let marker = if active.as_ref().is_some_and(|path| *path == row.path) {
+            "•"
+        } else {
+            " "
+        };
+        put(buffer, x, y, width, marker, style.patch(palette.accent));
+        let indent = (2 * row.depth).min(width.saturating_sub(5));
+        let icon = match row.kind {
+            RowKind::Folder(true) => "▾ ",
+            RowKind::Folder(false) => "▸ ",
+            RowKind::Link => "↗ ",
+            RowKind::File | RowKind::Message => "  ",
+        };
+        let label = format!("{icon}{}", clean(&row.label));
+        let pad = (1 + indent).min(width);
+        put(
+            buffer,
+            x + pad,
+            y,
+            width - pad,
+            &clipped(&label, width - pad),
+            style,
+        );
+        hit(&mut app.hits, x, y, width, Action::FileRow(index));
+    }
+    draw_panel_scrollbar(buffer, app, palette, Panel::Files);
+}
+
+fn shell_color(palette: &Palette, value: vt100::Color, default: Color) -> Color {
+    match (palette.colors, value) {
+        (Colors::Mono, _) | (_, vt100::Color::Default) => default,
+        (_, vt100::Color::Idx(index)) => {
+            const BASIC: [Color; 16] = [
+                Color::Black,
+                Color::Red,
+                Color::Green,
+                Color::Yellow,
+                Color::Blue,
+                Color::Magenta,
+                Color::Cyan,
+                Color::Gray,
+                Color::DarkGray,
+                Color::LightRed,
+                Color::LightGreen,
+                Color::LightYellow,
+                Color::LightBlue,
+                Color::LightMagenta,
+                Color::LightCyan,
+                Color::White,
+            ];
+            BASIC
+                .get(usize::from(index))
+                .copied()
+                .unwrap_or_else(|| palette.colors.syntax(Color::Indexed(index)))
+        }
+        (_, vt100::Color::Rgb(r, g, b)) => palette.colors.syntax(Color::Rgb(r, g, b)),
+    }
+}
+
+fn draw_terminal(buffer: &mut Buffer, app: &mut App, palette: &Palette) -> Option<(u16, u16)> {
+    let area = app.workspace.layout.terminal;
+    if area.is_empty() {
+        return None;
+    }
+    fill(
+        buffer,
+        rect(area.x.into(), area.y.into(), area.width.into(), 1),
+        palette.bar,
+    );
+    let (x, y, width) = (
+        usize::from(area.x),
+        usize::from(area.y),
+        usize::from(area.width),
+    );
+    let focused = app.workspace.focus == Focus::Shell;
+    let docked = !app.workspace.layout.grip(Divider::Terminal).is_empty();
+    let title = match (focused, docked) {
+        (true, true) => "▸Terminal↕",
+        (false, true) => " Terminal↕",
+        (true, false) => "▸Terminal ",
+        (false, false) => " Terminal ",
+    };
+    let style = palette.bar.patch(palette.accent);
+    let mut next = x + put(buffer, x, y, width, title, style);
+    let limit = if width >= 16 {
+        let end = x + width - 6;
+        panel_button(
+            buffer,
+            &mut app.hits,
+            area,
+            end,
+            " Hide ",
+            Action::Terminal,
+            style,
+        );
+        end
+    } else {
+        x + width
+    };
+    let shell = app.shells.sessions.get(app.shells.selected);
+    let label = shell.map(|shell| match shell.status {
+        Some(status) => status.code().map_or_else(
+            || format!(" Shell {} · ended ", shell.number),
+            |code| format!(" Shell {} · exit {code} ", shell.number),
+        ),
+        None => format!(" Shell {} ", shell.number),
+    });
+    let far = [
+        (" New ", Action::ShellNew),
+        (" End ", Action::ShellEnd),
+        (" Copy ", Action::ShellCopy),
+        (" Paste ", Action::ShellPaste),
+    ];
+    if let Some(label) = label {
+        let label = format!("{label}› ");
+        if next + label.width() + 5 <= limit {
+            next += panel_button(
+                buffer,
+                &mut app.hits,
+                area,
+                next,
+                &label,
+                Action::ShellMenu,
+                style,
+            );
+        }
+    }
+    for (label, action) in far {
+        if next + label.width() <= limit && (shell.is_some() || action == Action::ShellNew) {
+            next += panel_button(buffer, &mut app.hits, area, next, label, action, style);
+        }
+    }
+    draw_panel_scrollbar(buffer, app, palette, Panel::Terminal);
+    let shell = shell?;
+    let screen = shell.screen();
+    let body = app.workspace.layout.panel_content(Panel::Terminal);
+    for row in 0..body.height {
+        for col in 0..body.width {
+            let Some(cell) = screen.cell(row, col) else {
+                continue;
+            };
+            let mut style = palette.base;
+            if let Some(default) = style.fg {
+                style = style.fg(shell_color(palette, cell.fgcolor(), default));
+            }
+            if let Some(default) = style.bg {
+                style = style.bg(shell_color(palette, cell.bgcolor(), default));
+            }
+            for (enabled, modifier) in [
+                (cell.bold(), Modifier::BOLD),
+                (cell.italic(), Modifier::ITALIC),
+                (cell.underline(), Modifier::UNDERLINED),
+                (cell.inverse(), Modifier::REVERSED),
+            ] {
+                if enabled {
+                    style = style.add_modifier(modifier);
+                }
+            }
+            if shell.selection.is_some_and(|(start, end)| {
+                start != end && (start.min(end)..=start.max(end)).contains(&(row, col))
+            }) {
+                style = style.patch(palette.selected);
+            }
+            if let Some(target) = buffer.cell_mut((body.x + col, body.y + row)) {
+                let content = cell.contents();
+                target.set_style(style);
+                if !cell.is_wide_continuation() && !content.is_empty() {
+                    let allowed = if cell.is_wide() { 2 } else { 1 };
+                    if content.width() <= allowed
+                        && content.width() <= usize::from(body.width - col)
+                    {
+                        target.set_symbol(&clean(content));
+                    } else {
+                        target.set_symbol("�");
+                    }
+                }
+            }
+        }
+    }
+    let (row, col) = screen.cursor_position();
+    (focused
+        && shell.running()
+        && !screen.hide_cursor()
+        && screen.scrollback() == 0
+        && col < body.width
+        && row < body.height)
+        .then_some((body.x + col, body.y + row))
 }
 
 pub fn render(frame: &mut Frame<'_>, app: &mut App) {
@@ -2062,7 +2508,51 @@ pub fn render(frame: &mut Frame<'_>, app: &mut App) {
     let buffer = frame.buffer_mut();
     fill(buffer, area, palette.base);
     draw_header(buffer, app, &palette);
-    let cursor = draw_document(buffer, app, &palette);
+    let mut cursor = None;
+    for (group, area) in app.workspace.layout.editors.into_iter().enumerate() {
+        if area.is_empty() {
+            continue;
+        }
+        let id = app.workspace.groups[group].selected;
+        if app.tabs[&id].geo.top > usize::from(area.y) && area.width >= 7 {
+            draw_tabs(buffer, app, &palette, group, area);
+        }
+        let caret = draw_document(buffer, app, &palette, id, area.x.into());
+        if id == app.active && app.workspace.focus == Focus::Editor {
+            cursor = caret;
+        }
+    }
+    for divider in Divider::ALL {
+        let area = app.workspace.layout.divider(divider);
+        let style = if app.resizing_divider(divider) {
+            palette.bar.patch(palette.accent)
+        } else {
+            palette.bar.patch(palette.quiet)
+        };
+        for y in area.top()..area.bottom() {
+            for x in area.left()..area.right() {
+                let marker = match divider {
+                    Divider::Terminal if x == area.x + area.width / 2 => "↕",
+                    Divider::Terminal => "─",
+                    Divider::Files if y == area.y => "↔",
+                    _ => "│",
+                };
+                put(buffer, x.into(), y.into(), 1, marker, style);
+            }
+        }
+    }
+    if let Some(drag) = app.tab_drag.and_then(|drag| drag.target) {
+        let area = drag.marker;
+        for y in area.top()..area.bottom() {
+            for x in area.left()..area.right() {
+                if let Some(cell) = buffer.cell_mut((x, y)) {
+                    cell.set_style(palette.selected);
+                }
+            }
+        }
+    }
+    draw_files(buffer, app, &palette);
+    cursor = draw_terminal(buffer, app, &palette).or(cursor);
     if area.height > 1 {
         draw_footer(buffer, app, &palette);
     }
@@ -2207,6 +2697,39 @@ mod tests {
     }
 
     #[test]
+    fn dirty_markers_keep_mouse_targets_in_place() {
+        let directory = tempfile::tempdir().unwrap();
+        let paths =
+            ["service.toml", "second.txt", "third.txt"].map(|name| directory.path().join(name));
+        for (width, height, count) in [(55, 24, 1), (80, 18, 3), (18, 5, 3)] {
+            let mut app = crate::app::tests::app(paths[..count].to_vec());
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+            let controls = |app: &App| {
+                app.hits
+                    .iter()
+                    .filter(|hit| {
+                        matches!(
+                            hit.action,
+                            Action::Tab(_) | Action::CloseTabAt(_) | Action::GroupTab(..)
+                        )
+                    })
+                    .map(|hit| (hit.action, hit.area))
+                    .collect::<Vec<_>>()
+            };
+            terminal.draw(|frame| render(frame, &mut app)).unwrap();
+            let before = controls(&app);
+            if width == 18 {
+                assert!(before
+                    .iter()
+                    .any(|(action, _)| matches!(action, Action::GroupTab(..))));
+            }
+            app.paste_event("x");
+            terminal.draw(|frame| render(frame, &mut app)).unwrap();
+            assert!(before == controls(&app), "{width}×{height}");
+        }
+    }
+
+    #[test]
     fn saving_a_background_tab_on_close_keeps_the_active_tab() {
         let directory = tempfile::tempdir().unwrap();
         let original = directory.path().join("original.txt");
@@ -2229,6 +2752,12 @@ mod tests {
                 .area;
             app.mouse(MouseEvent {
                 kind: MouseEventKind::Down(MouseButton::Left),
+                column: area.x + 1,
+                row: area.y,
+                modifiers: KeyModifiers::NONE,
+            });
+            app.mouse(MouseEvent {
+                kind: MouseEventKind::Up(MouseButton::Left),
                 column: area.x + 1,
                 row: area.y,
                 modifiers: KeyModifiers::NONE,

@@ -104,6 +104,13 @@ impl Document {
     pub fn revision(&self) -> u64 {
         self.state.revision
     }
+    pub fn pristine(&self) -> bool {
+        self.text().len_chars() == 0
+            && !self.dirty()
+            && self.undo.is_empty()
+            && self.redo.is_empty()
+    }
+
     pub fn dirty(&self) -> bool {
         self.saved != self.revision()
     }

@@ -1,9 +1,10 @@
 use crossterm::{cursor::MoveTo, queue, terminal::Clear};
 use ratatui::{
-    backend::{Backend, ClearType, CrosstermBackend, WindowSize},
-    buffer::{Buffer, Cell},
+    backend::{Backend, ClearType, WindowSize},
+    buffer::{Buffer, Cell, CellDiffOption},
     layout::{Position, Size},
 };
+use ratatui_crossterm::CrosstermBackend;
 use std::{
     cell::RefCell,
     collections::BTreeMap,
@@ -57,6 +58,7 @@ fn right_to_left(ch: char) -> bool {
 
 pub(super) struct Screen<W: Write> {
     terminal: CrosstermBackend<W>,
+    cursor: Position,
     rows: Rc<RefCell<RightToLeftRows>>,
 }
 
@@ -64,6 +66,7 @@ impl<W: Write> Screen<W> {
     pub(super) fn new(writer: W) -> Self {
         Self {
             terminal: CrosstermBackend::new(writer),
+            cursor: Position::ORIGIN,
             rows: Rc::default(),
         }
     }
@@ -74,6 +77,8 @@ impl<W: Write> Screen<W> {
 }
 
 impl<W: Write> Backend for Screen<W> {
+    type Error = io::Error;
+
     fn draw<'a, I>(&mut self, content: I) -> io::Result<()>
     where
         I: Iterator<Item = (u16, u16, &'a Cell)>,
@@ -96,7 +101,7 @@ impl<W: Write> Backend for Screen<W> {
                 column += cell.symbol().width().max(1);
                 Some((x, y, cell))
             })
-            .filter(|(_, _, cell)| !cell.skip)
+            .filter(|(_, _, cell)| cell.diff_option != CellDiffOption::Skip)
             .peekable();
 
             while let Some((_, _, cell)) = cells.peek() {
@@ -119,11 +124,14 @@ impl<W: Write> Backend for Screen<W> {
     }
 
     fn get_cursor_position(&mut self) -> io::Result<Position> {
-        self.terminal.get_cursor_position()
+        // Ferlie owns the alternate screen and sets its cursor explicitly.
+        // Fullscreen clears and resizes must also work on PTYs that cannot answer DSR.
+        Ok(self.cursor)
     }
 
     fn set_cursor_position<P: Into<Position>>(&mut self, position: P) -> io::Result<()> {
-        self.terminal.set_cursor_position(position)
+        self.cursor = position.into();
+        self.terminal.set_cursor_position(self.cursor)
     }
 
     fn clear(&mut self) -> io::Result<()> {

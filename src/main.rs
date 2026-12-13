@@ -4,13 +4,16 @@ mod clipboard;
 mod config;
 mod disk;
 mod document;
+mod files;
 mod layout;
 mod path_completion;
 mod search;
+mod shell;
 mod syntax;
 mod terminal;
 mod ui;
 mod update;
+mod workspace;
 
 use config::COMMAND;
 use std::{
@@ -81,7 +84,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Launch, String> {
 fn main() -> ExitCode {
     let result = match parse(env::args_os().skip(1)) {
         Ok(Launch::Help) => {
-            println!("{COMMAND} — terminal text editor\n\nUsage: {COMMAND} [+LINE[:COLUMN]] [--] [FILE …]\n       {COMMAND} --help | --version | --update | --uninstall\n\nLine and column start at 1. F1 opens help inside the editor.\n--update installs the latest GitHub release in place.\n--uninstall removes this executable and keeps configuration and recovery drafts.");
+            println!("{COMMAND} — terminal text editor\n\nUsage: {COMMAND} [+LINE[:COLUMN]] [--] [FILE … | DIRECTORY]\n       {COMMAND} --help | --version | --update | --uninstall\n\nLine and column start at 1. F1 opens help inside the editor.\n--update installs the latest GitHub release in place.\n--uninstall removes this executable and keeps configuration and recovery drafts.");
             return ExitCode::SUCCESS;
         }
         Ok(Launch::Version) => {

@@ -1,5 +1,60 @@
 # Verification report
 
+## Workspace panel shortcuts
+
+Verified on December 12, 2026 on Linux x86_64. Formatting, Clippy, and the locked release build passed. Both Rust 1.100.1 and Rust 1.88.0 passed 57 Rust tests. All seven installer tests passed. The PTY suite passed all 38 cases as `nobody` and 37 as root, where one permission case was skipped.
+
+The new PTY test also passed against the release build. It toggles Files from both the editor and the shell, hides a shell with a partially typed command, saves an edit while the panel is hidden, and uses Enter to run the pending command after reopening the panel.
+
+## Panel resizing, scrollbars, and dotfiles
+
+Verified on December 12, 2026 on Linux x86_64. Formatting, Clippy, and the locked release build passed. Rust 1.100.1 and Rust 1.88.0 each passed 57 unit tests. The PTY suite passed all 37 cases as `nobody` and 36 as root, where one permission case was skipped. All seven installer tests passed. Rust 1.88.0 checked the Linux musl and macOS release targets for x86_64 and ARM64.
+
+The new PTY cases resize both panels from their titles and dividers, preserve a drag across an outer terminal resize, and apply the final position when release arrives outside the panel or without a motion report. They check the guest's `stty size`, click and drag both scrollbars to the ends, and expand a dot folder with a dotfile inside. The menu test hides dotfiles and shows them again. Both new cases passed through tmux 3.4 and against the local release build.
+
+## Tab clicks and live file tree refresh
+
+Verified on December 12, 2026 on Linux x86_64 with Rust 1.100.1 and Rust 1.88.0. Formatting, Clippy, and the release build passed. Both Rust versions passed 57 unit tests. The PTY suite passed all 35 cases as `nobody` and 34 as root, where one permission case was skipped. All seven installer tests passed. The two regression cases also passed against the release binary.
+
+The tab regression sends a press and a keystroke before the mouse release, then closes a dirty background tab through × and cancels its confirmation. A Ratatui buffer test checks that editing leaves the click targets in place in the header, a regular strip and a compact strip. The Files regression creates files outside Ferlie in the root and an expanded subfolder, then renames and edits one using the retained tree. The tmux 3.4 smoke test exercised tab drag, shell traffic and saving in the right editor. Rust 1.88.0 also compiled the Linux musl and macOS release targets for x86_64 and ARM64.
+
+## Workspace development build
+
+Verified locally on December 12, 2026 on Linux x86_64 with Rust 1.100.1 and the minimum Rust 1.88.0. The Python PTY fixture used `TERM=xterm-256color`. The workspace verification used `/bin/sh` for the integrated shell.
+
+| Check | Result |
+| --- | --- |
+| Formatting and Clippy | Passed with warnings treated as errors for all targets in the host build |
+| Rust tests | 56 passed on each Rust version. The new cases cover tab identity and drafts, pane breakpoints, and obsolete directory results |
+| Release build | Built locally with `cargo build --locked --release` |
+| Release target compile checks | Rust 1.88.0 checked all targets in the project on `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`, `x86_64-apple-darwin` and `aarch64-apple-darwin` |
+| Real PTY interaction | 33 passed as `nobody`. As root, 32 passed and the unwritable-parent test required an unprivileged user. The workspace cases exercise directory launch and refresh, hidden files, a symlink and FIFO, dragging to split, resizing to 1 × 1 and back, editing both groups, running two shells, hiding a live session, shell exit and interrupt, window size, stale root at spawn, a full-screen guest, Unicode, cursor queries, mouse coordinates, bracketed paste, scrollback, quit cancellation, and recovery with a foreground pipeline that ignores hangup and termination signals |
+| Installer | 7 passed as root and 7 as `nobody` using local fixtures |
+| tmux 3.4 | Passed the real mouse, bracketed paste, save and quit fixture. A workspace smoke test dragged a tab, ran a guest shell command, and saved in the right editor. Killing the separate tmux server also saved the dirty draft and stopped Ferlie |
+| OpenSSH 9.6p1 loopback | A private `sshd` allocated a remote PTY. Closing the client while a guest pipeline was in the foreground stopped its job and recovered the unsaved editor draft |
+
+Coverage is limited to the environments above. Native macOS and Linux ARM64 runs, GUI terminal emulators, and high-latency network filesystems remain unverified for this workspace build.
+
+### Workspace performance
+
+Measured both local glibc release builds on the same four-vCPU Intel Xeon Gold 6230R machine with Rust 1.100.1. The baseline uses the 0.8.2 source from before the workspace changes. `tests/benchmark.py` took nine small-file startup samples, five large-file startup samples, and fifteen typing samples per build. Both optional panels were closed.
+
+| Measurement | 0.8.2 baseline | Workspace |
+| --- | ---: | ---: |
+| Binary size | 4,420,536 bytes | 4,681,480 bytes |
+| Small text file startup | 7.87 ms | 7.69 ms |
+| Small text file first-frame RSS | 4.66 MiB | 4.85 MiB |
+| Small Rust file startup | 48.96 ms | 46.66 ms |
+| 50 MiB text file startup | 147.94 ms | 140.06 ms |
+| 50 MiB text file first-frame RSS | 61.86 MiB | 62.06 MiB |
+| Typing in a small file | 0.51 ms | 0.57 ms |
+| Typing at the end of a 50 MiB file | 1.60 ms | 1.31 ms |
+| Editor CPU time over five idle seconds | 0.00 s | 0.00 s |
+
+The build grew by about 255 KiB. Small-file typing differed by 0.06 ms. Save timings varied across separate runs. The 50 MiB edit and save ran in 547 ms in the baseline run and 711 ms in an early workspace build. A follow-up alternated the binaries across six saves each on the same file. Its medians were 657 ms before and 575 ms with the workspace, with ranges of 500–2,240 ms and 508–595 ms. The final workspace build measured 535 ms in the full suite. For small files the separate runs measured 26 ms and 77 ms. Alternating the baseline and final binaries across ten saves each yielded medians of 36 ms and 33 ms.
+
+With the panels open at 120 × 22, expanding a directory with 5,000 entries showed the first file row after a median of 18.85 ms over seven runs. The listing stopped at the 4,096-entry limit. With continuous `yes` output in a guest, thirty keystrokes took a median of 0.73 ms and a maximum of 4.32 ms to appear in the editor. An idle open shell added 0.04 seconds of Ferlie CPU time over a five-second sample.
+
 ## Ferlie 0.7.0
 
 Verified on December 11, 2026, on Linux x86_64 with Rust 1.97.1, in GitHub Actions on Linux x86_64 and ARM64 and macOS 15 Intel and Apple Silicon with the declared minimum Rust 1.88, and by the maintainer on macOS.

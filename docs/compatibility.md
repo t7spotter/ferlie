@@ -23,16 +23,27 @@ ssh -t user@server ferlie /path/to/file
 | Ctrl+F | Find. Enter goes forward and Shift+Enter goes backward when the terminal distinguishes it. Tab reaches **Previous** in any terminal. |
 | Ctrl+H or F4 | Find and replace. Tab moves between fields and **Next**, **Replace**, and **Replace all**. |
 | Ctrl+G | Go to a one-based line or `line:column` |
-| Ctrl+Page Up / Down | Switch tabs. Click a tab when your terminal uses these keys for its own tabs. |
-| macOS Control+1–9 / 0, Linux Alt+1–9 / 0 | Jump to tabs 1–9 or tab 10 with `0` when the terminal forwards the shortcut. |
+| Ctrl+Page Up / Down | Switch tabs in the last active editor group. Click a tab when your terminal uses these keys for its own tabs. |
+| macOS Control+1–9 / 0, Linux Alt+1–9 / 0 | Jump to tabs 1–9 or tab 10 with `0` in the last active editor group when the terminal forwards the shortcut. |
 | F1 / Esc | Help / close a dialog or clear selection |
 | F2 | Toggle mouse capture |
 | F6 | Open Appearance. Arrow keys move and change values. Tab reaches Apply, Save as default, and Cancel. |
-| F10 | Open menus. Left and Right switch menus. Enter runs an action. |
+| Ctrl+B / Ctrl+J | Show or hide Files / Terminal. These shortcuts also work when a shell has focus. |
+| F10 | Open menus. Left and Right switch menus. Enter runs an action. When a shell has focus, F10 highlights **Focus editor**. |
 
 Many terminals reserve keys for the host application. The editor receives only the sequences the terminal sends. In legacy terminals **Ctrl+H** and Backspace can be identical. When the terminal's erase character is ^H, as `stty -a` shows, Ferlie treats Ctrl+H as Backspace. In many terminals Ctrl+Backspace also sends Ctrl+H and opens Find and replace. **F4** and **Edit → Find and replace** are always available through input the terminal supports. **File → Save as** works even without a distinct Ctrl+Shift+S sequence. On some desktops **F10** opens a terminal menu. Use the clickable menu in that case.
 
 Hold your terminal’s native selection modifier, typically **Shift** on Linux, when dragging to bypass mouse capture. The modifier varies with terminal preferences. **F2** disables capture across terminals that send it. Unicode grapheme boundaries come from Unicode segmentation and width tables. Emoji, ambiguous-width characters, and complex scripts can occupy different numbers of cells on different terminals.
+
+## Workspace input
+
+Drag the tab label to a side edge to preview a split. Drag within a tab strip to reorder it. With two groups visible, drop on the other group's strip or editor to move the tab. Click inside either editor to place the caret and type there. The wheel scrolls the region under the pointer. The **View** menu offers equivalent split and tab movement actions.
+
+In **Files**, Up and Down select a row, Right expands a folder or enters it, Left collapses or goes to its parent, Enter opens the selection, and Esc returns to editing. **Folder…** changes the root. Expanded folders update in the background when directory metadata changes. Dotfiles and dot folders appear by default. The **…** menu offers **Refresh** and **Hide dotfiles**. A narrow window presents the tree as a picker. If the editor groups cannot fit side by side, **View → Focus other group** switches between them.
+
+Drag the Files title or the vertical **↔** divider to change the tree width. Drag the Terminal title or horizontal **↕** divider to change its height. When either panel has more content than it can display, click its scrollbar track or drag the thumb. You can release the mouse outside the panel.
+
+**Terminal** opens an interactive shell on the same machine as Ferlie, using the Files root as its starting directory. Keys such as Ctrl+C, Ctrl+D, and Ctrl+S belong to the shell while its grid has focus. Ferlie reserves Ctrl+B and Ctrl+J for its panels and F10 for its menu. Enter submits a command in the shell. Click the shell name to switch sessions. A full-screen program can request mouse reports inside its grid. The rightmost panel column belongs to the scrollbar. In a regular shell, scroll the wheel to review output and drag to select text for **Copy**. Paste with the panel's **Paste** control or the outer terminal's paste shortcut. When height is limited, focus the shell to use the available workspace. **Hide** returns to the editor and keeps the sessions running.
 
 ## Clipboard
 

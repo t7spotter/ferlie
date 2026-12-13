@@ -61,6 +61,14 @@ Click to place the caret. Double-click selects a word and triple-click selects a
 
 Every file opens in its own tab. Click a tab to switch, click **×** to close it, or press **Ctrl+Page Up** and **Ctrl+Page Down**. In **Open** and **Save as**, matching files and folders appear as you type. Use **Up** and **Down**, **Tab**, or a click to complete a path. Type `~/` to start at your home folder or `/` to browse from the root.
 
+### Work in a folder, side by side
+
+Run `ferlie .` to open the current folder. Click a folder to expand it or a file to open it. Expanded folders update when files are added, removed, or renamed from another program. Dotfiles and dot folders appear by default. **Files** or **Ctrl+B** hides or reveals the tree. Use **Folder…** to browse a different folder in the same session.
+
+Open two files and drag a tab toward the edge of the editor. Release when the split marker appears. Click either editor to type there, or drag the divider to give it more room. Drag along a tab strip to reorder tabs. **View** also has the split, focus and join commands.
+
+Click **Terminal** or press **Ctrl+J** to open a shell at the Files root. Run your usual commands and click back into the editor while they run. Drag the Files or Terminal title or divider to resize. Scroll either panel with its scrollbar. **Hide** or **Ctrl+J** hides the panel and keeps the shell alive. Click its name to switch sessions or use **New** to start another. **End** closes the selected session after confirmation. Press **F10**, then **Enter**, to return from a shell to the editor by keyboard. [Keyboard and terminal guide](docs/compatibility.md)
+
 ### Find and replace
 
 <img src="docs/media/find.gif" alt="Searching with every match highlighted and counted, jumping between matches, replacing all with one click, and undoing the replacement with a single Ctrl+Z" width="860">
@@ -96,13 +104,13 @@ Nano and Vim are excellent, available almost everywhere, and far more configurab
 | **Everyday keys** | Ctrl+S, C, X, V, Z, Y | Ctrl+S, plus its own keys for the rest | `:w`, `y`, `p`, `u`. `mswin.vim` adds Ctrl keys |
 | **Mouse** | On by default | `set mouse` | `'mouse'`. Depends on build |
 | **Menus** | Clickable, or F10 | Clickable shortcut bar with mouse on | Menu bar in gVim only |
-| **Multiple files** | Click-to-switch tabs | Buffers, Alt+< and Alt+>. No tab bar | Tab pages. Clickable with mouse on |
+| **Multiple files** | Tabs and two side-by-side editor groups | Buffers, Alt+< and Alt+>. No tab bar | Tab pages. Clickable with mouse on |
 | **Path completion** | Live suggestion list | Tab completion and a file browser | Tab completion. `wildmenu` is on |
 | **Learning curve** | Minutes | Short | Steep, then powerful |
 | **After a crash or closed terminal** | Recovery drafts | Emergency `.save` files | Swap files, which also survive a kill |
 | **Availability** | One-line install | Often preinstalled | Often preinstalled |
 
-Pick Vim when you want modal speed, macros, plugins, and an ecosystem that lasts a career. Pick Nano when you want a tiny editor that is probably already installed. Pick Ferlie when you want to click, select, and type like you do everywhere else, with nothing to configure first. Ferlie has no plugins, macros, or split windows, and it is a younger project than either.
+Pick Vim when you want modal speed, macros, plugins, and an ecosystem that lasts a career. Pick Nano when you want a tiny editor that is probably already installed. Pick Ferlie when you want to click, select, and type like you do everywhere else, with nothing to configure first. Ferlie is a younger project than either.
 
 ## More ways to install
 
@@ -147,7 +155,8 @@ cargo install --locked ferlie
 | Undo, redo | Ctrl+Z, Ctrl+Y |
 | Find, find and replace, go to line | Ctrl+F, F4, Ctrl+G |
 | Move by word, to the line start or end | Ctrl+Left or Right, Home or End |
-| Next or previous tab | Ctrl+Page Down or Page Up |
+| Next or previous tab in a group | Ctrl+Page Down or Page Up |
+| Show or hide Files / Terminal | Ctrl+B / Ctrl+J |
 | Menus | F10, or click File, Edit, View, Help |
 | Appearance | F6 |
 | Help | F1 |

@@ -53,7 +53,7 @@ def tmux(directory):
     command = shlex.join(map(str, [BINARY, source]))
     session = Session(
         [tmux, "-S", socket, "-f", "/dev/null", "new-session", "-s", "editor", command],
-        directory, extra_env={"TMUX": None},
+        directory, rows=26, extra_env={"TMUX": None},
     )
     try:
         output = session.read(timeout=5, stop=lambda data: "first" in plain(data))

@@ -4,16 +4,22 @@ use crate::{
     config::Config,
     disk::{self, Location},
     document::{has_binary_control, Document, Edit, Selection, MAX_TEXT_BYTES},
-    layout::{Geometry, Row, View},
+    files::{Files, RowKind},
+    layout::{Geometry, Row, Scrollbar, View},
     path_completion::{self, Completion},
     search::Search,
+    shell::Shells,
     syntax::Syntax,
+    workspace::{Divider, Focus, Group, Panel, TabId, Workspace},
 };
 use crossterm::event::{
     KeyCode, KeyEvent, KeyEventState, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
+use ratatui::layout::{Position, Rect};
 use ropey::Rope;
 use std::{
+    borrow::Cow,
+    collections::BTreeMap,
     io,
     ops::Range,
     path::{Path, PathBuf},
@@ -40,6 +46,7 @@ pub struct Tab {
     pub location: Option<Location>,
     pub view: View,
     pub syntax: Syntax,
+    pub geo: Geometry,
 }
 
 impl Tab {
@@ -49,6 +56,7 @@ impl Tab {
             location,
             view: View::default(),
             syntax: Syntax::default(),
+            geo: Geometry::new(0, 0, 1, false, false, false),
         }
     }
 
@@ -106,7 +114,27 @@ pub enum Action {
     AppearanceFocus(usize),
     AppearanceChange(usize, bool),
     AppearanceFinish(usize),
-    Tab(usize),
+    Tab(TabId),
+    Split(bool),
+    MoveOtherGroup,
+    OtherGroup,
+    JoinGroups,
+    Reorder(bool),
+    FocusEditor,
+    Files,
+    FilesMenu,
+    FileRow(usize),
+    Folder,
+    RefreshFiles,
+    HideDotfiles,
+    Terminal,
+    ShellNew,
+    ShellMenu,
+    SelectShell(usize),
+    ShellEnd,
+    ShellCopy,
+    ShellPaste,
+    GroupTab(usize, bool),
     PrevTab,
     NextTab,
     Field(usize, usize),
@@ -122,6 +150,7 @@ pub const FILE_MENU: &[(&str, &str, Action)] = &[
     ("Save as…", "", Action::SaveAs),
     ("Close tab", "", Action::CloseTab),
     ("Quit", "Ctrl+Q", Action::Quit),
+    ("Open folder…", "", Action::Folder),
 ];
 
 pub const EDIT_MENU: &[(&str, &str, Action)] = &[
@@ -143,6 +172,30 @@ pub const VIEW_MENU: &[(&str, &str, Action)] = &[
     ("Mouse capture", "F2", Action::Mouse),
     ("Syntax colors", "", Action::Syntax),
     ("Minimap", "", Action::Minimap),
+    ("Files", "Ctrl+B", Action::Files),
+    ("Terminal", "Ctrl+J", Action::Terminal),
+    ("Focus editor", "", Action::FocusEditor),
+    ("Move tab to right split", "", Action::Split(true)),
+    ("Move tab to left split", "", Action::Split(false)),
+    ("Move tab to other group", "", Action::MoveOtherGroup),
+    ("Focus other group", "", Action::OtherGroup),
+    ("Join groups", "", Action::JoinGroups),
+    ("Move tab left", "", Action::Reorder(false)),
+    ("Move tab right", "", Action::Reorder(true)),
+    ("New shell", "", Action::ShellNew),
+    ("Switch shell…", "", Action::ShellMenu),
+    ("End shell", "", Action::ShellEnd),
+    ("Copy terminal selection", "", Action::ShellCopy),
+    ("Paste into terminal", "", Action::ShellPaste),
+    ("Refresh files", "", Action::RefreshFiles),
+    ("Hide dotfiles", "", Action::HideDotfiles),
+];
+
+const FILES_MENU: &[(&str, &str, Action)] = &[
+    ("Open folder…", "", Action::Folder),
+    ("Refresh", "", Action::RefreshFiles),
+    ("Hide dotfiles", "", Action::HideDotfiles),
+    ("Hide files", "Ctrl+B", Action::Files),
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -150,28 +203,63 @@ pub enum Menu {
     File,
     Edit,
     View,
+    Files,
+    Shells,
 }
 
+pub type MenuEntry = (Cow<'static, str>, &'static str, Action);
+
 impl Menu {
-    pub fn entries(self) -> &'static [(&'static str, &'static str, Action)] {
-        match self {
+    pub fn entries(self, split: bool, shells: &Shells) -> Vec<MenuEntry> {
+        let entries = match self {
             Self::File => FILE_MENU,
             Self::Edit => EDIT_MENU,
             Self::View => VIEW_MENU,
-        }
+            Self::Files => FILES_MENU,
+            Self::Shells => {
+                return shells
+                    .sessions
+                    .iter()
+                    .enumerate()
+                    .map(|(index, shell)| {
+                        let marker = if index == shells.selected {
+                            "✓ "
+                        } else {
+                            "  "
+                        };
+                        let status = if shell.running() { "" } else { " · Exited" };
+                        let label = format!("{marker}Shell {}{status}", shell.number);
+                        (label.into(), "", Action::SelectShell(index))
+                    })
+                    .chain(std::iter::once(("New shell".into(), "", Action::ShellNew)))
+                    .collect();
+            }
+        };
+        entries
+            .iter()
+            .filter(|&&(_, _, action)| match action {
+                Action::Split(_) => !split,
+                Action::MoveOtherGroup | Action::OtherGroup | Action::JoinGroups => split,
+                _ => true,
+            })
+            .map(|&(label, shortcut, action)| (Cow::Borrowed(label), shortcut, action))
+            .collect()
     }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Pending {
     Stay,
-    Close(usize),
+    Close(TabId),
     Quit,
+    QuitShells,
+    EndShell(usize),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum PromptKind {
     Open,
+    Folder,
     SaveAs(Pending),
     Goto,
     Find,
@@ -182,6 +270,7 @@ impl PromptKind {
     pub fn title(self) -> &'static str {
         match self {
             Self::Open => "Open file",
+            Self::Folder => "Open folder",
             Self::SaveAs(_) => "Save as",
             Self::Goto => "Go to line · line or line:column",
             Self::Find => "Find",
@@ -191,7 +280,7 @@ impl PromptKind {
     /// Field labels. A single field is described by the title instead.
     pub fn fields(self) -> &'static [&'static str] {
         match self {
-            Self::Open | Self::SaveAs(_) => &["Path"],
+            Self::Open | Self::Folder | Self::SaveAs(_) => &["Path"],
             Self::Goto => &["Line"],
             Self::Find => &["Find"],
             Self::Replace => &["Find", "Replace"],
@@ -211,7 +300,7 @@ impl PromptKind {
     }
     pub fn buttons(self) -> &'static [&'static str] {
         match self {
-            Self::Open => &["Open"],
+            Self::Open | Self::Folder => &["Open"],
             Self::SaveAs(_) => &["Save"],
             Self::Goto => &["Go"],
             Self::Find => &["Next", "Previous"],
@@ -223,7 +312,7 @@ impl PromptKind {
     }
 
     fn path(self) -> bool {
-        matches!(self, Self::Open | Self::SaveAs(_))
+        matches!(self, Self::Open | Self::Folder | Self::SaveAs(_))
     }
 }
 
@@ -343,7 +432,11 @@ impl Prompt {
             } else {
                 (field.text.as_str(), field.cursor)
             };
-            completion.refresh(text, cursor, matches!(self.kind, PromptKind::SaveAs(_)));
+            completion.refresh(
+                text,
+                cursor,
+                matches!(self.kind, PromptKind::Folder | PromptKind::SaveAs(_)),
+            );
         }
     }
 
@@ -381,6 +474,9 @@ impl Prompt {
             }
             KeyCode::Enter => {
                 let field = &self.fields[0];
+                if self.kind == PromptKind::Folder && completion.selected.is_none() {
+                    return false;
+                }
                 if let Some(index) =
                     completion.selected_or_exact_directory(&field.text, field.cursor)
                 {
@@ -465,8 +561,48 @@ enum Drag {
     Scrollbar { grab: usize, row: usize },
 }
 
+#[derive(Clone, Copy)]
+enum WorkspaceDrag {
+    Divider {
+        divider: Divider,
+        grab: i32,
+    },
+    Scrollbar {
+        panel: Panel,
+        grab: usize,
+        row: usize,
+    },
+}
+
+#[derive(Clone, Copy)]
+enum Drop {
+    Split(bool),
+    Move(usize, Option<TabId>),
+}
+
+#[derive(Clone, Copy)]
+pub struct DropTarget {
+    action: Drop,
+    pub marker: ratatui::layout::Rect,
+}
+
+#[derive(Clone, Copy)]
+pub struct TabDrag {
+    id: TabId,
+    start: (u16, u16),
+    moved: bool,
+    pub target: Option<DropTarget>,
+}
+
 pub struct App {
-    pub tabs: Vec<Tab>,
+    pub tabs: BTreeMap<TabId, Tab>,
+    next_tab: TabId,
+    pub workspace: Workspace,
+    pub files: Files,
+    pub shells: Shells,
+    pub tab_drag: Option<TabDrag>,
+    shell_press: Option<MouseButton>,
+    workspace_drag: Option<WorkspaceDrag>,
     pub active: usize,
     pub config: Config,
     pub status: Option<Status>,
@@ -495,7 +631,14 @@ impl App {
         status: Option<String>,
     ) -> Result<Self> {
         let mut app = Self {
-            tabs: Vec::new(),
+            tabs: BTreeMap::new(),
+            next_tab: 0,
+            workspace: Workspace::default(),
+            files: Files::default(),
+            shells: Shells::default(),
+            tab_drag: None,
+            shell_press: None,
+            workspace_drag: None,
             active: 0,
             config,
             status: status.map(Status::warning),
@@ -510,7 +653,22 @@ impl App {
             drag: None,
             click: None,
         };
-        for path in paths {
+        let folder = paths.iter().find(|path| path.is_dir());
+        if let Some(folder) = folder {
+            if paths.len() != 1 || position.is_some() {
+                return Err("Supply a folder by itself, or supply files with an optional starting position.".into());
+            }
+            app.files.visible = true;
+            app.files.open_root(std::fs::canonicalize(folder)?);
+        } else {
+            let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+            app.files.root = paths
+                .first()
+                .and_then(|path| path.parent())
+                .map_or_else(|| cwd.clone(), |parent| cwd.join(parent));
+        }
+        let folder_launch = app.files.visible;
+        for path in paths.into_iter().filter(|_| !folder_launch) {
             if let Err(error) = app.open(&path) {
                 if app.tabs.is_empty() {
                     return Err(format!("{path:?} · {error}").into());
@@ -523,9 +681,12 @@ impl App {
             }
         }
         if app.tabs.is_empty() {
-            app.tabs.push(Tab::blank());
+            app.add_tab(Tab::blank());
         }
-        app.active = 0;
+        app.switch(app.workspace.groups[0].tabs[0]);
+        if folder_launch {
+            app.workspace.focus = Focus::Files;
+        }
         if let Some((line, col)) = position {
             app.tab_mut().doc.goto(line, col);
         }
@@ -533,14 +694,23 @@ impl App {
     }
 
     pub fn tab(&self) -> &Tab {
-        &self.tabs[self.active]
+        &self.tabs[&self.active]
     }
     fn tab_mut(&mut self) -> &mut Tab {
-        &mut self.tabs[self.active]
+        self.tabs.get_mut(&self.active).unwrap()
     }
 
     fn open(&mut self, path: &Path) -> io::Result<()> {
-        let (doc, location) = disk::open(path)?;
+        let location = Location::resolve(path)?;
+        if let Some((&id, _)) = self.tabs.iter().find(|(_, tab)| {
+            tab.location
+                .as_ref()
+                .is_some_and(|open| open.same_target(&location))
+        }) {
+            self.switch(id);
+            return Ok(());
+        }
+        let doc = disk::read(&location)?;
         if !location.read_only && !location.folder_writable {
             self.status = Some(Status::warning(format!(
                 "{} · folder is not writable · use File → Save as to keep changes",
@@ -558,19 +728,18 @@ impl App {
                     .map_or_else(|| "it".into(), |name| name.to_string_lossy())
             )));
         }
-        if let Some(index) = self.tabs.iter().position(|tab| {
-            tab.location
-                .as_ref()
-                .is_some_and(|opened| opened.same_target(&location))
-        }) {
-            self.active = index;
+        let tab = Tab::new(doc, Some(location));
+        if self.group().tabs.len() == 1
+            && self.tab().location.is_none()
+            && self.tab().doc.pristine()
+        {
+            self.tabs.insert(self.active, tab);
+            self.switch(self.active);
         } else {
-            let tab = Tab::new(doc, Some(location));
-            if self.tabs.len() == 1 && self.tab().location.is_none() && !self.tab().doc.dirty() {
-                self.tabs[0] = tab;
-            } else {
-                self.tabs.push(tab);
-                self.active = self.tabs.len() - 1;
+            let id = self.add_tab(tab);
+            self.switch(id);
+            if self.tabs.len() == 2 && self.status.is_none() {
+                self.status = Some(Status::info("Drag a tab to an edge to split"));
             }
         }
         self.search = Search::default();
@@ -579,45 +748,158 @@ impl App {
     }
 
     pub fn prepare(&mut self, width: u16, height: u16) {
-        let dimensions = Geometry::new(
+        let resized = self.workspace.layout.size != (width, height);
+        if resized {
+            self.tab_drag = None;
+            self.shell_press = None;
+            self.drag = None;
+        }
+        self.workspace
+            .arrange(width, height, self.config.mascot, self.files.visible);
+        if self.workspace_drag.is_some_and(|drag| {
+            self.overlay.is_some()
+                || !self.config.mouse
+                || match drag {
+                    WorkspaceDrag::Divider { divider, .. } => {
+                        self.workspace.layout.divider(divider).is_empty()
+                    }
+                    WorkspaceDrag::Scrollbar { panel, .. } => self.panel_scrollbar(panel).is_none(),
+                }
+        }) {
+            self.workspace_drag = None;
+        }
+        let terminal = self.workspace.layout.panel_content(Panel::Terminal);
+        if !terminal.is_empty() {
+            if let Some(shell) = self.shells.active_mut() {
+                if let Err(error) = shell.resize(terminal.height, terminal.width) {
+                    self.status = Some(Status::warning(format!("Terminal resize · {error}")));
+                }
+            }
+        }
+        let header = usize::from(self.workspace.layout.header);
+        let strips = self.workspace.split() || self.tabs.len() > 1;
+        self.geo = Geometry::new(
             width.into(),
             height.into(),
             self.tab().doc.text().len_lines(),
             self.config.line_numbers,
-            self.tabs.len() > 1,
+            strips,
             self.config.mascot,
         );
-        let tab = &mut self.tabs[self.active];
-        let dimensions = tab.view.prepare(&tab.doc, dimensions, &self.config);
-        let resized = dimensions != self.geo;
-        self.geo = dimensions;
-        if resized {
-            tab.view.affinity = None;
-            tab.view.preferred = None;
-            if matches!(self.drag, Some(Drag::Scrollbar { .. })) {
-                self.drag = None;
-            }
-        }
         let searching =
             matches!(&self.overlay, Some(Overlay::Prompt(prompt)) if prompt.kind.search());
-        if self.reveal || resized {
-            let mut viewport = self.geo;
-            if let Some(Overlay::Prompt(prompt)) = &self.overlay {
-                if prompt.kind.search() {
-                    let panel_height = (prompt.kind.fields().len() + 3)
-                        .min(viewport.height.saturating_sub(2).max(1));
-                    let panel_top = viewport.height.saturating_sub(panel_height + 2);
-                    viewport.rows = viewport
-                        .rows
-                        .min(panel_top.saturating_sub(viewport.top).max(1));
-                }
+        for (index, area) in self.workspace.layout.editors.into_iter().enumerate() {
+            if area.is_empty() {
+                continue;
             }
-            tab.view.reveal(&tab.doc, viewport);
-            self.reveal = false;
+            let id = self.workspace.groups[index].selected;
+            let tab = self.tabs.get_mut(&id).unwrap();
+            let top = header + usize::from(strips && height >= 5 && area.height >= 2);
+            let mut geo = Geometry::new(
+                area.width.into(),
+                height.into(),
+                tab.doc.text().len_lines(),
+                self.config.line_numbers,
+                false,
+                false,
+            );
+            geo.top = top;
+            geo.rows = usize::from(area.bottom()).saturating_sub(top);
+            let geo = tab.view.prepare(&tab.doc, geo, &self.config);
+            let changed = tab.geo != geo;
+            tab.geo = geo;
+            if changed {
+                tab.view.affinity = None;
+                tab.view.preferred = None;
+            }
+            let active = id == self.active;
+            if active && (self.reveal || changed) {
+                let mut viewport = geo;
+                if let Some(Overlay::Prompt(prompt)) = &self.overlay {
+                    if searching {
+                        let panel_height = (prompt.kind.fields().len() + 3)
+                            .min(viewport.height.saturating_sub(2).max(1));
+                        let panel_top = viewport.height.saturating_sub(panel_height + 2);
+                        viewport.rows = viewport
+                            .rows
+                            .min(panel_top.saturating_sub(viewport.top).max(1));
+                    }
+                }
+                tab.view.reveal(&tab.doc, viewport);
+                self.reveal = false;
+            }
+            if !(active && searching) {
+                tab.view.clamp_scroll(&tab.doc, geo);
+            }
         }
-        if !searching {
-            tab.view.clamp_scroll(&tab.doc, self.geo);
+    }
+
+    fn group(&self) -> &Group {
+        &self.workspace.groups[self.workspace.active_group]
+    }
+
+    fn add_tab(&mut self, tab: Tab) -> TabId {
+        let id = self.next_tab;
+        self.next_tab += 1;
+        self.tabs.insert(id, tab);
+        let group = &mut self.workspace.groups[self.workspace.active_group];
+        group.tabs.push(id);
+        group.selected = id;
+        self.active = id;
+        id
+    }
+
+    fn group_of(&self, id: TabId) -> usize {
+        usize::from(self.workspace.groups[1].tabs.contains(&id))
+    }
+
+    fn collapse_empty_group(&mut self) {
+        if self.workspace.groups[0].tabs.is_empty() {
+            self.workspace.groups.swap(0, 1);
         }
+    }
+
+    fn move_tab(&mut self, id: TabId, group: usize, before: Option<TabId>) {
+        if before == Some(id) {
+            return;
+        }
+        let source = self.group_of(id);
+        self.workspace.groups[source].remove(id);
+        let target = &mut self.workspace.groups[group];
+        let index = before
+            .and_then(|id| target.tabs.iter().position(|&tab| tab == id))
+            .unwrap_or(target.tabs.len());
+        target.tabs.insert(index, id);
+        self.collapse_empty_group();
+        self.switch(id);
+    }
+
+    fn split_tab(&mut self, id: TabId, right: bool) {
+        if self.workspace.split() {
+            self.move_tab(id, 1 - self.group_of(id), None);
+            return;
+        }
+        self.workspace.groups[0].remove(id);
+        if self.workspace.groups[0].tabs.is_empty() {
+            self.workspace.active_group = 0;
+            self.add_tab(Tab::blank());
+        }
+        self.workspace.groups[1].tabs.push(id);
+        if !right {
+            self.workspace.groups.swap(0, 1);
+        }
+        self.switch(id);
+    }
+
+    fn cycle_tab(&mut self, group: usize, forward: bool) {
+        let group = &self.workspace.groups[group];
+        let index = group
+            .tabs
+            .iter()
+            .position(|&id| id == group.selected)
+            .unwrap();
+        let delta = if forward { 1 } else { group.tabs.len() - 1 };
+        self.switch(group.tabs[(index + delta) % group.tabs.len()]);
     }
 
     fn editable(&mut self) -> bool {
@@ -671,6 +953,10 @@ impl App {
 
     pub fn paste_event(&mut self, value: &str) {
         self.status = None;
+        if self.overlay.is_none() && self.workspace.focus == Focus::Shell {
+            self.paste_shell(value);
+            return;
+        }
         match self.overlay.take() {
             Some(Overlay::Prompt(mut prompt)) => {
                 if prompt.focus < prompt.kind.fields().len() {
@@ -756,7 +1042,7 @@ impl App {
     }
 
     fn navigate(&mut self, code: KeyCode, extend: bool, ctrl: bool) {
-        let page = self.geo.rows.saturating_sub(1).max(1) as isize;
+        let page = self.tab().geo.rows.saturating_sub(1).max(1) as isize;
         let tab = self.tab_mut();
         let pos = tab.doc.cursor();
         let selection = tab.doc.selection().range();
@@ -833,7 +1119,7 @@ impl App {
     }
 
     fn find(&mut self, prompt: &mut Prompt, backward: bool, origin: Option<usize>) {
-        let tab = &mut self.tabs[self.active];
+        let tab = self.tabs.get_mut(&self.active).unwrap();
         let query = &prompt.fields[0].text;
         prompt.note = None;
         prompt.count = None;
@@ -888,7 +1174,7 @@ impl App {
             return;
         }
         let replacement = &prompt.fields[1].text;
-        let tab = &mut self.tabs[self.active];
+        let tab = self.tabs.get_mut(&self.active).unwrap();
         if all {
             self.search.prepare(&tab.doc);
             let count = self.search.text.matches(query).count();
@@ -935,7 +1221,7 @@ impl App {
             }
             self.find(prompt, false, None);
         }
-        self.search.prepare(&self.tabs[self.active].doc);
+        self.search.prepare(&self.tabs[&self.active].doc);
     }
 
     fn submit(&mut self, mut prompt: Prompt, button: usize) {
@@ -944,6 +1230,20 @@ impl App {
             PromptKind::Open => self
                 .open(&path_completion::expand(text))
                 .map_err(|error| plain_error(&error)),
+            PromptKind::Folder => {
+                let path = path_completion::expand(text);
+                std::fs::canonicalize(path)
+                    .and_then(|path| {
+                        std::fs::read_dir(&path)?;
+                        Ok(path)
+                    })
+                    .map(|path| {
+                        self.files.open_root(path);
+                        self.files.visible = true;
+                        self.workspace.focus = Focus::Files;
+                    })
+                    .map_err(|error| plain_error(&error))
+            }
             PromptKind::SaveAs(pending) => {
                 let path = path_completion::expand(text);
                 let index = match pending {
@@ -951,13 +1251,16 @@ impl App {
                     _ => self.active,
                 };
                 match disk::new_location(&path).and_then(|mut location| {
-                    let tab = &mut self.tabs[index];
+                    let tab = self.tabs.get_mut(&index).unwrap();
                     let result = disk::save(&mut tab.doc, &mut location)?;
                     tab.location = Some(location);
                     tab.syntax = Syntax::default();
                     Ok(result)
                 }) {
                     Ok(result) => {
+                        if let Ok(path) = std::fs::canonicalize(path) {
+                            self.files.refresh_parent(&path);
+                        }
                         self.report_save(result, index);
                         self.finish(pending, true);
                         return;
@@ -1004,19 +1307,23 @@ impl App {
                 warning: Some(warning),
             } => Status::warning(warning),
             disk::Save::Written { warning: None } => {
-                Status::success(format!("Saved {}", self.tabs[index].name()))
+                Status::success(format!("Saved {}", self.tabs[&index].name()))
             }
         });
     }
 
     fn save(&mut self, index: usize, pending: Pending) -> bool {
-        let tab = &mut self.tabs[index];
+        let tab = self.tabs.get_mut(&index).unwrap();
         let Some(location) = tab.location.as_mut() else {
             self.begin_prompt(PromptKind::SaveAs(pending));
             return false;
         };
+        let created = !location.exists();
         match disk::save(&mut tab.doc, location) {
             Ok(result) => {
+                if created {
+                    self.files.refresh_parent(&location.display);
+                }
                 self.report_save(result, index);
                 true
             }
@@ -1034,39 +1341,69 @@ impl App {
         match pending {
             Pending::Stay => {}
             Pending::Close(index) => {
-                if save && self.tabs[index].doc.dirty() && !self.save(index, pending) {
+                if save && self.tabs[&index].doc.dirty() && !self.save(index, pending) {
                     return;
                 }
-                self.tabs.remove(index);
+                let group = self.group_of(index);
+                self.workspace.groups[group].remove(index);
+                self.tabs.remove(&index);
                 if self.tabs.is_empty() {
-                    self.tabs.push(Tab::blank());
-                }
-                if self.active == index {
-                    self.switch(index.min(self.tabs.len() - 1));
-                } else if self.active > index {
-                    self.active -= 1;
+                    self.workspace.active_group = 0;
+                    self.add_tab(Tab::blank());
+                } else {
+                    self.collapse_empty_group();
+                    let next = if self.active == index {
+                        let group = if self.workspace.groups[group].tabs.is_empty() {
+                            0
+                        } else {
+                            group
+                        };
+                        self.workspace.groups[group].selected
+                    } else {
+                        self.active
+                    };
+                    if next == self.active {
+                        self.workspace.active_group = self.group_of(next);
+                    } else {
+                        self.switch(next);
+                    }
                 }
             }
             Pending::Quit => {
                 if save {
-                    while let Some(index) = self.tabs.iter().position(|tab| tab.doc.dirty()) {
-                        self.active = index;
+                    while let Some(index) = self
+                        .tabs
+                        .iter()
+                        .find_map(|(&id, tab)| tab.doc.dirty().then_some(id))
+                    {
+                        self.switch(index);
                         if !self.save(index, pending) {
                             self.reveal = true;
                             return;
                         }
                     }
                 }
-                self.exiting = true;
+                if self.shells.live() {
+                    self.overlay = Some(Overlay::Confirm {
+                        pending: Pending::QuitShells,
+                        index: 1,
+                    });
+                } else {
+                    self.exiting = true;
+                }
             }
+            Pending::QuitShells => self.exiting = true,
+            Pending::EndShell(index) => self.shells.remove(index),
         }
     }
 
     fn confirm(&mut self, pending: Pending) {
         let dirty = match pending {
-            Pending::Quit => self.tabs.iter().any(|tab| tab.doc.dirty()),
-            Pending::Close(index) => self.tabs[index].doc.dirty(),
+            Pending::Quit => self.tabs.values().any(|tab| tab.doc.dirty()),
+            Pending::Close(index) => self.tabs[&index].doc.dirty(),
             Pending::Stay => false,
+            Pending::QuitShells => true,
+            Pending::EndShell(index) => self.shells.sessions[index].running(),
         };
         if dirty {
             self.overlay = Some(Overlay::Confirm { pending, index: 0 });
@@ -1076,9 +1413,14 @@ impl App {
     }
 
     fn switch(&mut self, index: usize) {
+        let group = self.group_of(index);
+        self.workspace.active_group = group;
+        self.workspace.groups[group].selected = index;
+        self.workspace.focus = Focus::Editor;
         self.active = index;
         self.search = Search::default();
-        self.edited();
+        self.click = None;
+        self.drag = None;
     }
 
     fn finish_appearance(&mut self, mut editor: appearance::Editor, button: usize) {
@@ -1103,7 +1445,7 @@ impl App {
             || self.config.mascot != editor.draft.mascot;
         self.config.apply_appearance(&editor.draft);
         if wrap_changed {
-            for tab in &mut self.tabs {
+            for tab in self.tabs.values_mut() {
                 tab.view.top.part = 0;
                 tab.view.left = 0;
             }
@@ -1139,10 +1481,16 @@ impl App {
             self.search = Search::default();
         }
         match action {
-            Action::FileMenu | Action::EditMenu | Action::ViewMenu => {
+            Action::FileMenu
+            | Action::EditMenu
+            | Action::ViewMenu
+            | Action::FilesMenu
+            | Action::ShellMenu => {
                 let kind = match action {
                     Action::FileMenu => Menu::File,
                     Action::EditMenu => Menu::Edit,
+                    Action::FilesMenu => Menu::Files,
+                    Action::ShellMenu => Menu::Shells,
                     _ => Menu::View,
                 };
                 self.overlay = Some(Overlay::Menu {
@@ -1164,8 +1512,8 @@ impl App {
             }
             Action::CloseDialog => {}
             Action::New => {
-                self.tabs.push(Tab::blank());
-                self.switch(self.tabs.len() - 1);
+                let id = self.add_tab(Tab::blank());
+                self.switch(id);
             }
             Action::Open => self.begin_prompt(PromptKind::Open),
             Action::Save => {
@@ -1224,7 +1572,7 @@ impl App {
                 self.config.minimap = !self.config.minimap;
                 self.status = Some(Status::info(if !self.config.minimap {
                     "Minimap off"
-                } else if self.geo.can_show_minimap() {
+                } else if self.tab().geo.can_show_minimap() {
                     "Minimap on"
                 } else {
                     "Minimap on · enlarge the terminal to show it"
@@ -1252,8 +1600,90 @@ impl App {
                 }
             }
             Action::Tab(index) => self.switch(index),
-            Action::PrevTab => self.switch((self.active + self.tabs.len() - 1) % self.tabs.len()),
-            Action::NextTab => self.switch((self.active + 1) % self.tabs.len()),
+            Action::PrevTab => self.cycle_tab(self.workspace.active_group, false),
+            Action::NextTab => self.cycle_tab(self.workspace.active_group, true),
+            Action::GroupTab(group, forward) => self.cycle_tab(group, forward),
+            Action::Split(right) => self.split_tab(self.active, right),
+            Action::MoveOtherGroup if self.workspace.split() => {
+                self.move_tab(self.active, 1 - self.workspace.active_group, None);
+            }
+            Action::OtherGroup if self.workspace.split() => {
+                self.switch(self.workspace.groups[1 - self.workspace.active_group].selected);
+            }
+            Action::JoinGroups if self.workspace.split() => {
+                let right = std::mem::take(&mut self.workspace.groups[1]);
+                self.workspace.groups[0].tabs.extend(right.tabs);
+                self.switch(self.active);
+            }
+            Action::Reorder(right) => {
+                let group = &mut self.workspace.groups[self.workspace.active_group];
+                let index = group.tabs.iter().position(|&id| id == self.active).unwrap();
+                let next = if right {
+                    (index + 1).min(group.tabs.len() - 1)
+                } else {
+                    index.saturating_sub(1)
+                };
+                group.tabs.swap(index, next);
+            }
+            Action::Files => {
+                self.files.visible = !self.files.visible;
+                self.workspace.focus = if self.files.visible {
+                    self.files.ensure_root();
+                    Focus::Files
+                } else {
+                    Focus::Editor
+                };
+            }
+            Action::FileRow(index) => self.file_row(index),
+            Action::Folder => self.begin_prompt(PromptKind::Folder),
+            Action::RefreshFiles => self.files.refresh(),
+            Action::HideDotfiles => {
+                self.files.hide_dotfiles = !self.files.hide_dotfiles;
+                self.files.rebuild();
+            }
+            Action::Terminal => {
+                if self.workspace.terminal_visible {
+                    self.workspace.terminal_visible = false;
+                    self.workspace.focus = Focus::Editor;
+                } else if self.shells.sessions.is_empty() {
+                    self.new_shell();
+                } else {
+                    self.workspace.terminal_visible = true;
+                    self.workspace.focus = Focus::Shell;
+                }
+            }
+            Action::ShellNew => self.new_shell(),
+            Action::SelectShell(index) => {
+                if index < self.shells.sessions.len() {
+                    self.shells.selected = index;
+                    self.workspace.terminal_visible = true;
+                    self.workspace.focus = Focus::Shell;
+                }
+            }
+            Action::ShellEnd => {
+                if !self.shells.sessions.is_empty() {
+                    self.confirm(Pending::EndShell(self.shells.selected));
+                }
+            }
+            Action::ShellCopy => {
+                let text = self
+                    .shells
+                    .active_mut()
+                    .and_then(|shell| shell.selected_text());
+                if let Some(text) = text {
+                    let source = self.clipboard.copy(text, self.config.osc52);
+                    self.status = Some(Status::success(format!("Copied · {source}")));
+                } else {
+                    self.status = Some(Status::info("Drag across terminal text to select it"));
+                }
+            }
+            Action::ShellPaste => {
+                if let Some((value, _)) = self.clipboard.paste() {
+                    self.paste_shell(&value);
+                }
+            }
+            Action::FocusEditor => self.workspace.focus = Focus::Editor,
+            Action::JoinGroups | Action::OtherGroup | Action::MoveOtherGroup => {}
             Action::Field(index, position) => {
                 if let Some(Overlay::Prompt(mut prompt)) = old {
                     prompt.focus = index;
@@ -1276,7 +1706,7 @@ impl App {
             }
             Action::Confirm(index) => {
                 if let Some(Overlay::Confirm { pending, .. }) = old {
-                    if index < 2 {
+                    if index < Self::confirmation_buttons(pending) - 1 {
                         self.finish(pending, index == 0);
                     }
                 }
@@ -1354,11 +1784,12 @@ impl App {
                 self.overlay = Some(Overlay::Prompt(prompt));
             }
             Overlay::Confirm { pending, mut index } => {
+                let count = Self::confirmation_buttons(pending);
                 match key.code {
-                    KeyCode::Left | KeyCode::BackTab => index = (index + 2) % 3,
-                    KeyCode::Right | KeyCode::Tab => index = (index + 1) % 3,
+                    KeyCode::Left | KeyCode::BackTab => index = (index + count - 1) % count,
+                    KeyCode::Right | KeyCode::Tab => index = (index + 1) % count,
                     KeyCode::Enter => {
-                        if index < 2 {
+                        if index < count - 1 {
                             self.finish(pending, index == 0);
                         }
                         return;
@@ -1372,12 +1803,13 @@ impl App {
                 mut index,
                 mut offset,
             } => {
-                let entries = kind.entries();
+                let entries = kind.entries(self.workspace.split(), &self.shells);
                 match key.code {
                     KeyCode::Left | KeyCode::Right => {
                         kind = match (kind, key.code == KeyCode::Right) {
                             (Menu::File, true) | (Menu::View, false) => Menu::Edit,
                             (Menu::Edit, true) | (Menu::File, false) => Menu::View,
+                            (Menu::Files | Menu::Shells, _) => Menu::View,
                             _ => Menu::File,
                         };
                         index = 0;
@@ -1439,13 +1871,204 @@ impl App {
         }
     }
 
+    fn confirmation_buttons(pending: Pending) -> usize {
+        if matches!(pending, Pending::QuitShells | Pending::EndShell(_)) {
+            2
+        } else {
+            3
+        }
+    }
+
+    pub fn background(&mut self) -> bool {
+        let mut redraw = self.files.poll() && self.files.visible;
+        let mut failed = Vec::new();
+        for (index, shell) in self.shells.sessions.iter_mut().enumerate() {
+            match shell.pump() {
+                Ok(changed) => {
+                    redraw |=
+                        changed && self.workspace.terminal_visible && index == self.shells.selected
+                }
+                Err(error) => {
+                    self.status = Some(Status::warning(format!("Terminal · {error}")));
+                    failed.push(index);
+                    redraw = true;
+                }
+            }
+        }
+        for index in failed.into_iter().rev() {
+            self.shells.remove(index);
+            if matches!(
+                self.overlay,
+                Some(Overlay::Confirm {
+                    pending: Pending::EndShell(_),
+                    ..
+                })
+            ) {
+                self.overlay = None;
+            }
+        }
+        redraw
+    }
+
+    pub fn background_busy(&self) -> bool {
+        self.files.busy() || self.shells.busy()
+    }
+
+    fn new_shell(&mut self) {
+        let was_visible = self.workspace.terminal_visible;
+        let previous = self.workspace.focus;
+        self.workspace.terminal_visible = true;
+        self.workspace.focus = Focus::Shell;
+        let (width, height) = self.workspace.layout.size;
+        self.workspace
+            .arrange(width, height, self.config.mascot, self.files.visible);
+        let area = self.workspace.layout.panel_content(Panel::Terminal);
+        if let Err(error) =
+            self.shells
+                .start(&self.files.root, area.height.max(1), area.width.max(1))
+        {
+            self.workspace.terminal_visible = was_visible;
+            self.workspace.focus = previous;
+            self.status = Some(Status::warning(format!("Could not start shell · {error}")));
+        }
+    }
+
+    fn paste_shell(&mut self, value: &str) {
+        if let Some(shell) = self.shells.active_mut() {
+            if let Err(error) = shell.paste(value) {
+                self.status = Some(Status::warning(error.to_string()));
+            }
+        }
+    }
+
+    pub fn shell_mouse_motion(&self) -> bool {
+        self.overlay.is_none()
+            && !self.workspace.layout.terminal.is_empty()
+            && self
+                .shells
+                .sessions
+                .get(self.shells.selected)
+                .is_some_and(|shell| {
+                    shell.screen().mouse_protocol_mode() == vt100::MouseProtocolMode::AnyMotion
+                })
+    }
+
+    fn shell_mouse(&mut self, event: MouseEvent) -> bool {
+        let area = self.workspace.layout.panel_content(Panel::Terminal);
+        let captured = matches!(event.kind, MouseEventKind::Drag(button) | MouseEventKind::Up(button)
+            if self.shell_press == Some(button));
+        if area.is_empty() || !captured && !area.contains((event.column, event.row).into()) {
+            return false;
+        }
+        match event.kind {
+            MouseEventKind::Down(button) => {
+                self.workspace.focus = Focus::Shell;
+                self.shell_press = Some(button);
+            }
+            MouseEventKind::Up(_) => self.shell_press = None,
+            _ => {}
+        }
+        if let Some(shell) = self.shells.active_mut() {
+            let x = event.column.clamp(area.left(), area.right() - 1) - area.x;
+            let y = event.row.clamp(area.top(), area.bottom() - 1) - area.y;
+            if let Err(error) = shell.mouse(event, x, y) {
+                self.status = Some(Status::warning(error.to_string()));
+            }
+        }
+        true
+    }
+
+    fn file_row(&mut self, index: usize) {
+        let Some(row) = self.files.rows.get(index) else {
+            return;
+        };
+        self.workspace.focus = Focus::Files;
+        self.files.selected = index;
+        match row.kind {
+            RowKind::Folder(_) => self.files.toggle(row.path.clone()),
+            RowKind::File | RowKind::Link => {
+                if let Err(error) = self.open(&row.path.clone()) {
+                    self.status = Some(Status::warning(plain_error(&error)));
+                }
+            }
+            RowKind::Message if row.retry => self.files.load(row.path.clone()),
+            RowKind::Message => {}
+        }
+    }
+
+    fn files_key(&mut self, key: KeyEvent) -> bool {
+        let index = self.files.selected;
+        let row = self.files.rows.get(index);
+        match key.code {
+            KeyCode::Up => self.files.selected = index.saturating_sub(1),
+            KeyCode::Down => {
+                self.files.selected = (index + 1).min(self.files.rows.len().saturating_sub(1))
+            }
+            KeyCode::Right if row.is_some_and(|row| matches!(row.kind, RowKind::Folder(true))) => {
+                if self
+                    .files
+                    .rows
+                    .get(index + 1)
+                    .is_some_and(|next| next.depth > row.unwrap().depth)
+                {
+                    self.files.selected += 1;
+                }
+            }
+            KeyCode::Left if row.is_some_and(|row| matches!(row.kind, RowKind::Folder(true))) => {
+                self.file_row(index)
+            }
+            KeyCode::Left => self.files.selected = self.files.parent_row().unwrap_or(index),
+            KeyCode::Right | KeyCode::Enter => self.file_row(index),
+            KeyCode::Esc => self.workspace.focus = Focus::Editor,
+            _ => return false,
+        }
+        self.files.reveal(usize::from(
+            self.workspace.layout.files.height.saturating_sub(1),
+        ));
+        true
+    }
+
     pub fn key(&mut self, key: KeyEvent) {
         self.status = None;
         self.click = None;
         self.drag = None;
+        let tab_dragged = self.tab_drag.take().is_some();
+        if key.code == KeyCode::Esc && (tab_dragged || self.workspace_drag.take().is_some()) {
+            return;
+        }
+        if self.overlay.is_none() && key.modifiers == KeyModifiers::CONTROL {
+            let toggle = match key.code {
+                KeyCode::Char('b') => Some(Action::Files),
+                KeyCode::Char('j') => Some(Action::Terminal),
+                _ => None,
+            };
+            if let Some(action) = toggle {
+                self.act(action);
+                return;
+            }
+        }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
+        if self.overlay.is_none() && self.workspace.focus == Focus::Shell {
+            if key.code == KeyCode::F(10) {
+                let entries = Menu::View.entries(self.workspace.split(), &self.shells);
+                let index = entries
+                    .iter()
+                    .position(|entry| entry.2 == Action::FocusEditor)
+                    .unwrap();
+                self.overlay = Some(Overlay::Menu {
+                    kind: Menu::View,
+                    index,
+                    offset: 0,
+                });
+            } else if let Some(shell) = self.shells.active_mut() {
+                if let Err(error) = shell.key(key) {
+                    self.status = Some(Status::warning(error.to_string()));
+                }
+            }
+            return;
+        }
         if key.code == KeyCode::F(2) {
             let overlay = self.overlay.take();
             self.act(Action::Mouse);
@@ -1464,9 +2087,14 @@ impl App {
             self.dialog_key(overlay, key);
             return;
         }
+        if self.workspace.focus == Focus::Files
+            && (self.files_key(key) || !ctrl && !matches!(key.code, KeyCode::F(_)))
+        {
+            return;
+        }
         if let Some(index) = numbered_tab(key) {
-            if index < self.tabs.len() {
-                self.act(Action::Tab(index));
+            if let Some(&id) = self.group().tabs.get(index) {
+                self.act(Action::Tab(id));
             }
             return;
         }
@@ -1530,7 +2158,7 @@ impl App {
     }
 
     fn scroll(&mut self, amount: isize) {
-        let geo = self.geo;
+        let geo = self.tab().geo;
         let tab = self.tab_mut();
         tab.view.top = tab.view.shift(&tab.doc, tab.view.top, amount);
         tab.view.clamp_scroll(&tab.doc, geo);
@@ -1538,27 +2166,204 @@ impl App {
     }
 
     fn scroll_to_offset(&mut self, offset: usize) {
-        let geo = self.geo;
+        let geo = self.tab().geo;
         let tab = self.tab_mut();
         tab.view.scroll_to_offset(&tab.doc, geo, offset);
         self.reveal = false;
     }
 
+    fn drop_target(&self, x: u16, y: u16, id: TabId) -> Option<DropTarget> {
+        let position = (x, y).into();
+        let group = self
+            .workspace
+            .layout
+            .editors
+            .iter()
+            .position(|area| area.contains(position))?;
+        let area = self.workspace.layout.editors[group];
+        let tabs = &self.workspace.groups[group].tabs;
+        if y == area.y && self.tabs[&self.workspace.groups[group].selected].geo.top > usize::from(y)
+        {
+            let closest = self.hits.iter().find(|hit| {
+                hit.area.y == y
+                    && hit.area.right() > x
+                    && matches!(hit.action, Action::Tab(tab) if tabs.contains(&tab))
+            });
+            let (before, marker) = closest.map_or((None, x), |hit| {
+                let Action::Tab(tab) = hit.action else {
+                    unreachable!()
+                };
+                if x < hit.area.x + hit.area.width.div_ceil(2) {
+                    (Some(tab), hit.area.x)
+                } else {
+                    let index = tabs.iter().position(|&id| id == tab).unwrap();
+                    (tabs.get(index + 1).copied(), hit.area.right())
+                }
+            });
+            return Some(DropTarget {
+                action: Drop::Move(group, before),
+                marker: Rect::new(marker.min(area.right() - 1), y, 1, 1),
+            });
+        }
+        if self.workspace.split() {
+            return (group != self.group_of(id)).then_some(DropTarget {
+                action: Drop::Move(group, None),
+                marker: Rect::new(area.x, area.y, 1, area.height),
+            });
+        }
+        if area.width < 49 || area.height < 3 {
+            return None;
+        }
+        let local = x - area.x;
+        let quarter = area.width / 4;
+        let right = local >= area.width - quarter;
+        (right || local < quarter).then_some(DropTarget {
+            action: Drop::Split(right),
+            marker: Rect::new(area.x + area.width / 2, area.y, 1, area.height),
+        })
+    }
+
+    pub fn panel_scrollbar(&self, panel: Panel) -> Option<(Rect, Scrollbar)> {
+        let area = self.workspace.layout.scrollbar(panel);
+        if area.is_empty() {
+            return None;
+        }
+        let height = usize::from(area.height);
+        let bar = match panel {
+            Panel::Files => {
+                let total = self.files.rows.len();
+                Scrollbar::new(
+                    height,
+                    total,
+                    total.saturating_sub(height),
+                    self.files.offset,
+                )?
+            }
+            Panel::Terminal => {
+                let screen = self.shells.sessions.get(self.shells.selected)?.screen();
+                let history = screen.scrollback_len();
+                Scrollbar::new(
+                    height,
+                    height + history,
+                    history,
+                    history.saturating_sub(screen.scrollback()),
+                )?
+            }
+        };
+        Some((area, bar))
+    }
+
+    pub fn dragging_panel_scrollbar(&self, panel: Panel) -> bool {
+        matches!(self.workspace_drag, Some(WorkspaceDrag::Scrollbar { panel: active, .. }) if panel == active)
+    }
+
+    pub fn resizing_divider(&self, divider: Divider) -> bool {
+        matches!(self.workspace_drag, Some(WorkspaceDrag::Divider { divider: active, .. }) if divider == active)
+    }
+
+    fn set_panel_scroll(&mut self, panel: Panel, offset: usize) {
+        match panel {
+            Panel::Files => self.files.offset = offset,
+            Panel::Terminal => {
+                if let Some(shell) = self.shells.active_mut() {
+                    let offset = shell.screen().scrollback_len().saturating_sub(offset);
+                    shell.scroll_history(offset);
+                }
+            }
+        }
+    }
+
+    fn workspace_mouse(&mut self, kind: MouseEventKind, position: Position) -> bool {
+        if kind == MouseEventKind::Down(MouseButton::Left) {
+            if let Some(divider) = self.workspace.layout.divider_at(position) {
+                let line = self.workspace.layout.divider(divider);
+                let axis = divider.axis(position);
+                let grab = i32::from(axis) - i32::from(divider.axis(Position::new(line.x, line.y)));
+                self.workspace_drag = Some(WorkspaceDrag::Divider { divider, grab });
+                return true;
+            }
+            for panel in [Panel::Files, Panel::Terminal] {
+                if let Some((track, bar)) = self
+                    .panel_scrollbar(panel)
+                    .filter(|(track, _)| track.contains(position))
+                {
+                    let row = usize::from(position.y - track.y);
+                    let grab = if bar.contains(row) {
+                        row - bar.start
+                    } else {
+                        let grab = bar.length / 2;
+                        self.set_panel_scroll(panel, bar.offset(row, grab));
+                        grab
+                    };
+                    self.workspace_drag = Some(WorkspaceDrag::Scrollbar { panel, grab, row });
+                    return true;
+                }
+            }
+        }
+        let release = kind == MouseEventKind::Up(MouseButton::Left);
+        if !release && kind != MouseEventKind::Drag(MouseButton::Left) {
+            return false;
+        }
+        let Some(mut drag) = self.workspace_drag.take() else {
+            return false;
+        };
+        match &mut drag {
+            WorkspaceDrag::Divider { divider, grab } => {
+                let edge = (i32::from(divider.axis(position)) - *grab).clamp(0, i32::from(u16::MAX))
+                    as u16;
+                let line = self.workspace.layout.divider(*divider);
+                if edge != divider.axis(Position::new(line.x, line.y)) {
+                    self.workspace.resize_divider(*divider, edge);
+                }
+            }
+            WorkspaceDrag::Scrollbar { panel, grab, row } => {
+                if let Some((track, bar)) = self.panel_scrollbar(*panel) {
+                    let pointer = usize::from(position.y.saturating_sub(track.y));
+                    if pointer != *row {
+                        self.set_panel_scroll(*panel, bar.offset(pointer, *grab));
+                        *row = pointer;
+                    }
+                }
+            }
+        }
+        if !release {
+            self.workspace_drag = Some(drag);
+        }
+        true
+    }
+
     pub fn mouse(&mut self, mouse: MouseEvent) {
-        let (x, y) = (usize::from(mouse.column), usize::from(mouse.row));
+        let y = usize::from(mouse.row);
         let position = (mouse.column, mouse.row).into();
         let wheel = match mouse.kind {
             MouseEventKind::ScrollUp => -3,
             MouseEventKind::ScrollDown => 3,
             _ => 0,
         };
+        if matches!(mouse.kind, MouseEventKind::Down(_)) {
+            self.shell_press = None;
+            self.tab_drag = None;
+            self.workspace_drag = None;
+            self.drag = None;
+        }
+        if self.overlay.is_none() && self.workspace_mouse(mouse.kind, position) {
+            return;
+        }
+        if self.overlay.is_none()
+            && self.tab_drag.is_none()
+            && self.workspace_drag.is_none()
+            && self.drag.is_none()
+            && self.shell_mouse(mouse)
+        {
+            return;
+        }
         if wheel != 0 {
             match self.overlay.as_mut() {
                 Some(Overlay::Help { offset }) => *offset = offset.saturating_add_signed(wheel),
                 Some(Overlay::Menu { kind, index, .. }) => {
                     *index = index
                         .saturating_add_signed(wheel)
-                        .min(kind.entries().len() - 1)
+                        .min(kind.entries(self.workspace.split(), &self.shells).len() - 1)
                 }
                 Some(Overlay::Appearance(editor)) => {
                     editor.focus = editor
@@ -1578,11 +2383,78 @@ impl App {
                     }
                 }
                 Some(_) => {}
-                None => self.scroll(wheel),
+                None => {
+                    if self
+                        .workspace
+                        .layout
+                        .scrollbar(Panel::Terminal)
+                        .contains(position)
+                    {
+                        if let Some(shell) = self.shells.active_mut() {
+                            let offset = shell.screen().scrollback().saturating_add_signed(-wheel);
+                            shell.scroll_history(offset);
+                        }
+                        return;
+                    }
+                    let region = self.workspace.layout.files;
+                    if region.contains(position) {
+                        self.files
+                            .scroll(wheel, usize::from(region.height.saturating_sub(1)));
+                        return;
+                    }
+                    let group = self
+                        .workspace
+                        .layout
+                        .editors
+                        .iter()
+                        .position(|area| area.contains(position));
+                    if let Some(group) = group {
+                        let tab = self
+                            .tabs
+                            .get_mut(&self.workspace.groups[group].selected)
+                            .unwrap();
+                        tab.view.top = tab.view.shift(&tab.doc, tab.view.top, wheel);
+                        tab.view.clamp_scroll(&tab.doc, tab.geo);
+                        if group == self.workspace.active_group {
+                            self.reveal = false;
+                        }
+                    }
+                }
             }
             return;
         }
-        if mouse.kind == MouseEventKind::Up(MouseButton::Left) {
+        let dragging = mouse.kind == MouseEventKind::Drag(MouseButton::Left);
+        let release = mouse.kind == MouseEventKind::Up(MouseButton::Left);
+        if dragging || release {
+            if let Some(mut drag) = self.tab_drag.take() {
+                drag.moved |= dragging
+                    && (drag.start.0.abs_diff(mouse.column) >= 2
+                        || drag.start.1.abs_diff(mouse.row) >= 2);
+                drag.target = drag
+                    .moved
+                    .then(|| self.drop_target(mouse.column, mouse.row, drag.id))
+                    .flatten();
+                self.status = drag.target.map(|target| {
+                    Status::info(match target.action {
+                        Drop::Split(true) => "Split right",
+                        Drop::Split(false) => "Split left",
+                        Drop::Move(group, _) if group == self.group_of(drag.id) => "Reorder tab",
+                        Drop::Move(..) => "Move tab to other group",
+                    })
+                });
+                if dragging {
+                    self.tab_drag = Some(drag);
+                } else if let Some(target) = drag.target {
+                    match target.action {
+                        Drop::Split(right) => self.split_tab(drag.id, right),
+                        Drop::Move(group, before) => self.move_tab(drag.id, group, before),
+                    }
+                    self.status = None;
+                }
+                return;
+            }
+        }
+        if release {
             self.drag = None;
             return;
         }
@@ -1598,13 +2470,30 @@ impl App {
                 .find(|hit| hit.area.contains(position))
                 .copied()
             {
-                let change_menu = matches!(self.overlay, Some(Overlay::Menu { .. }))
+                let leave_menu = matches!(self.overlay, Some(Overlay::Menu { .. }))
                     && matches!(
                         hit.action,
-                        Action::FileMenu | Action::EditMenu | Action::ViewMenu | Action::Help
+                        Action::FileMenu
+                            | Action::EditMenu
+                            | Action::ViewMenu
+                            | Action::Help
+                            | Action::Tab(_)
+                            | Action::CloseTabAt(_)
+                            | Action::GroupTab(..)
                     );
-                if self.overlay.is_none() || within || change_menu {
-                    self.act(hit.action);
+                if self.overlay.is_none() || within || leave_menu {
+                    match hit.action {
+                        Action::Tab(id) => {
+                            self.act(Action::Tab(id));
+                            self.tab_drag = Some(TabDrag {
+                                id,
+                                start: (mouse.column, mouse.row),
+                                moved: false,
+                                target: None,
+                            });
+                        }
+                        action => self.act(action),
+                    }
                     self.click = None;
                     return;
                 }
@@ -1620,7 +2509,26 @@ impl App {
                 }
             }
         }
-        let geo = self.geo;
+        if down {
+            let Some(group) = self
+                .workspace
+                .layout
+                .editors
+                .iter()
+                .position(|area| area.contains(position))
+            else {
+                return;
+            };
+            let id = self.workspace.groups[group].selected;
+            if id != self.active {
+                self.switch(id);
+            }
+            self.workspace.focus = Focus::Editor;
+        }
+        let area = self.workspace.layout.editors[self.workspace.active_group];
+        let x = usize::from(mouse.column.saturating_sub(area.x))
+            .min(usize::from(area.width.saturating_sub(1)));
+        let geo = self.tab().geo;
         if geo.rows == 0 {
             return;
         }
@@ -1742,7 +2650,7 @@ impl App {
 
     pub fn recover(&self) -> String {
         self.tabs
-            .iter()
+            .values()
             .filter(|tab| tab.doc.dirty())
             .map(|tab| match disk::recover(&tab.doc) {
                 Ok(path) => format!("\nRecovered {:?} to {path:?}", tab.name()),
@@ -1814,6 +2722,32 @@ pub mod tests {
 
     pub fn app(paths: Vec<PathBuf>) -> App {
         App::with_config(paths, None, Config::default(), None).unwrap()
+    }
+
+    #[test]
+    fn reordering_and_moving_tabs_preserve_ids_and_drafts() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = ["first", "second", "third"].map(|name| dir.path().join(name));
+        let mut app = app(paths.clone().into());
+        app.act(Action::Tab(1));
+        app.paste_event("draft");
+        app.act(Action::Reorder(false));
+        assert_eq!(app.group().tabs, [1, 0, 2]);
+        app.act(Action::Split(true));
+        assert_eq!(app.workspace.groups[0].tabs, [0, 2]);
+        assert_eq!(app.workspace.groups[1].tabs, [1]);
+        app.act(Action::OtherGroup);
+        app.open(&paths[1]).unwrap();
+        assert_eq!(app.active, 1);
+        assert_eq!(app.workspace.active_group, 1);
+        assert_eq!(app.tab().doc.text().to_string(), "draft");
+        app.act(Action::Undo);
+        assert!(!app.tab().doc.dirty());
+        app.act(Action::Redo);
+        app.act(Action::JoinGroups);
+        assert_eq!(app.group().tabs, [0, 2, 1]);
+        assert_eq!(app.tab().doc.text().to_string(), "draft");
+        assert_eq!(app.tabs.values().filter(|tab| tab.doc.dirty()).count(), 1);
     }
 
     #[test]

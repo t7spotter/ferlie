@@ -30,7 +30,7 @@ use std::{
 
 struct Session {
     display: Terminal<Screen<Stdout>>,
-    mouse: Option<bool>,
+    mouse: Option<(bool, bool)>,
     enhanced: bool,
     /// The terminal's erase character is ^H, so Ctrl+H is the Backspace key.
     erase_is_ctrl_h: bool,
@@ -108,18 +108,22 @@ impl Session {
         Ok(session)
     }
 
-    fn set_mouse(&mut self, enabled: bool) -> io::Result<()> {
-        if self.mouse != Some(enabled) {
+    fn set_mouse(&mut self, enabled: bool, motion: bool) -> io::Result<()> {
+        if self.mouse != Some((enabled, motion)) {
             if enabled {
                 // Button motion mode sends drag reports without forwarding hover traffic over SSH.
                 execute!(
                     self.display.backend_mut(),
-                    Print("\x1b[?1000h\x1b[?1002h\x1b[?1006h")
+                    Print(if motion {
+                        "\x1b[?1002l\x1b[?1003h\x1b[?1006h"
+                    } else {
+                        "\x1b[?1003l\x1b[?1000h\x1b[?1002h\x1b[?1006h"
+                    })
                 )?;
             } else {
                 execute!(self.display.backend_mut(), DisableMouseCapture)?;
             }
-            self.mouse = Some(enabled);
+            self.mouse = Some((enabled, motion));
         }
         Ok(())
     }
@@ -131,13 +135,15 @@ impl Session {
             if signal != 0 {
                 return Err(format!("Interrupted by signal {signal}.").into());
             }
+            redraw |= app.background();
             if redraw {
-                self.set_mouse(app.config.mouse)?;
+                self.set_mouse(app.config.mouse, app.shell_mouse_motion())?;
                 let rows = self.display.backend().rows();
                 self.display.draw(|frame| {
                     crate::ui::render(frame, app);
                     rows.borrow_mut().prepare(frame.buffer_mut());
                 })?;
+                self.set_mouse(app.config.mouse, app.shell_mouse_motion())?;
                 redraw = false;
             }
             if terminal_closed() {
@@ -145,7 +151,12 @@ impl Session {
             }
             // The /dev/tty reader rounds its remaining time down to whole milliseconds and
             // busy-polls the final fraction. The extra 100 µs lets the sleep absorb it.
-            if !event::poll(Duration::from_micros(120_100))? {
+            let wait = if app.background_busy() {
+                16_100
+            } else {
+                120_100
+            };
+            if !event::poll(Duration::from_micros(wait))? {
                 // A resize can arrive before the terminal input source has registered its
                 // signal handler. Check the dimensions so an idle screen catches up.
                 let size = self.display.size()?;
@@ -161,6 +172,7 @@ impl Session {
                         }
                     }
                     if self.erase_is_ctrl_h
+                        && app.workspace.focus != crate::workspace::Focus::Shell
                         && key.code == event::KeyCode::Char('h')
                         && key.modifiers == event::KeyModifiers::CONTROL
                     {
@@ -173,7 +185,9 @@ impl Session {
                 }
                 Event::Paste(value) => app.paste_event(&value),
                 Event::Mouse(mouse)
-                    if app.config.mouse && mouse.kind != event::MouseEventKind::Moved =>
+                    if app.config.mouse
+                        && (mouse.kind != event::MouseEventKind::Moved
+                            || app.shell_mouse_motion()) =>
                 {
                     app.mouse(mouse)
                 }

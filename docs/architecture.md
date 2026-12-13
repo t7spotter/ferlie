@@ -12,14 +12,23 @@ Go can also produce a single binary. The Rust combination supplies the rope snap
 | --- | --- |
 | `document` | Shared rope snapshots, caret and selection indexes, edit grouping and history |
 | `layout` | Unicode graphemes, row wrapping, expanded tabs, and cell hit testing |
-| `app`, `ui` | Actions, tabs and dialogs, and responsive screen rendering |
+| `app`, `ui` | Actions, stable tab IDs, input routing, dialogs, and screen rendering |
+| `workspace` | Editor groups and shared screen rectangles for panes and dividers |
+| `files` | Lazy, bounded listings on a directory worker and visible tree state |
+| `shell` | Guest PTY lifecycle, keyboard and mouse encoding, terminal grid and history |
 | `disk` | UTF-8 validation, file identity, atomic replacement, permissions, and recovery |
-| `terminal`, `clipboard` | Raw input and terminal restoration, native and internal clipboard, OSC 52 |
+| `terminal`, `clipboard` | Host TTY input and restoration, native and internal clipboard, OSC 52 |
 | `search`, `syntax`, `config` | Literal search, visible syntax spans, and TOML preferences |
 
 Selection uses half-open ranges of Unicode scalar indexes. Movement and display resolve grapheme boundaries. The same row layout maps caret positions and mouse cells. Scrolling moves the viewport independently of the caret. Undo snapshots share unchanged rope nodes and are bounded by count and affected text size. One large edit remains undoable even if it exceeds the normal history budget.
 
 Search is case-sensitive and literal with wrapping in both directions. Replace All is one undo operation. The editor keeps up to 128 MiB of UTF-8 per document. Opening reads the file into memory once. Search holds a separate UTF-8 snapshot while its dialog is open. Logical lines above 1 MiB use horizontal scrolling. Long unwrapped lines that are not plain ASCII keep a position index every 1,024 graphemes, so caret movement, clicks, and horizontal scrolling start from the nearest index entry. Each edit rebuilds the index for that line in one pass. Syntax uses bounded look-back after jumping far into a document and skips unusually long lines. A multiline construct beginning outside that context may use incomplete highlighting. Edits re-highlight from the first changed line and keep the parser state of the lines above it. Matching brackets are a bounded textual check.
+
+## Workspace
+
+Tab IDs belong to one editor group at a time. Moving a tab changes its order or group while keeping the document, location, syntax state and view together. The same workspace rectangles inform both the painter and event router. The painter uses local editor widths for wrap, minimap and scrollbar geometry, then places those columns at the pane origin.
+
+The folder worker records paths as OS strings and returns results through a bounded channel. A request ID ties each response to the corresponding expanded node. The shell uses the existing Unix `libc` dependency to open a controlling PTY. VT output is parsed into cells in memory and rendered through Ratatui. Clipboard, title and resize requests from a guest stay inside the emulator. [Workspace design and implementation decisions](workspace-design.md)
 
 ## Saving
 

@@ -233,7 +233,7 @@ class Session:
             os.waitpid(self.pid, 0)
             self.exited = True
         if self.fd is not None:
-            os.close(self.fd)
+            self.hangup()
 
 
 class EditorPTY(unittest.TestCase):
@@ -292,6 +292,338 @@ class EditorPTY(unittest.TestCase):
         code, output = session.wait()
         self.assertEqual(code, 0, plain(output))
         return plain(output)
+
+    def workspace(self, *paths, **options):
+        session = Session([BINARY, *paths], self.work, cols=120, rows=22,
+                          extra_env={"SHELL": "/bin/sh", "PS1": "guest> "}, **options)
+        self.addCleanup(session.close)
+        return session
+
+    def test_tab_press_selects_and_closes_during_rapid_editing(self):
+        one, two = self.work / "one.txt", self.work / "two.txt"
+        one.write_text("first\n")
+        two.write_text("second\n")
+        session = self.workspace(one, two)
+        session.ready()
+
+        # Type, press the neighbouring tab, then type again before its release.
+        session.send(b"A" + mouse(0, 17, 1) + b"B" + mouse(0, 17, 1, release=True))
+        session.send(control("s"))
+        session.assert_file(two, b"Bsecond\n")
+        self.assertEqual(one.read_text(), "first\n")
+
+        # Close the background draft using its ×. Cancel leaves it intact.
+        pressed = plain(session.send(mouse(0, 12, 1)))
+        self.assertIn("Save changes to one.txt?", pressed)
+        session.send(mouse(0, 12, 1, release=True) + b"\x1b")
+        session.send(click(4, 1) + control("s"))
+        session.assert_file(one, b"Afirst\n")
+        closed = session.send(mouse(0, 12, 1))
+        self.assertIn("second", plain(closed))
+        self.finish(session)
+
+    def test_files_detects_external_changes_in_expanded_folders(self):
+        project = self.work / "project"
+        nested = project / "nested"
+        nested.mkdir(parents=True)
+        session = self.workspace(project)
+        self.assertIn(b"nested", session.read(stop=lambda data: b"nested" in data))
+        session.send(click(7, 3))
+
+        # Create files outside Ferlie while the expanded tree is idle.
+        source = nested / "fresh.txt"
+        source.write_text("external\n")
+        new_root_file = project / "top.txt"
+        new_root_file.write_text("top\n")
+        result = session.read(timeout=5, stop=lambda data: b"fresh.txt" in data and b"top.txt" in data)
+        self.assertIn(b"fresh.txt", result)
+        self.assertIn(b"top.txt", result)
+
+        # The nested folder is still expanded. Rename the file externally, then
+        # open the replacement through the same tree row.
+        renamed = source.with_name("renamed.txt")
+        source.rename(renamed)
+        self.assertIn("renamed", plain(session.read(timeout=5, stop=lambda data: b"renamed" in data)))
+        session.send(click(8, 4) + b"Z" + control("s"))
+        session.assert_file(renamed, b"Zexternal\n")
+        self.assertFalse(source.exists())
+        self.finish(session)
+
+    def test_workspace_panel_shortcuts_toggle_and_keep_shell_input(self):
+        project = self.work / "project"
+        project.mkdir()
+        source = project / "xyz.txt"
+        source.write_text("original")
+        (project / ".env").touch()
+        session = self.workspace(source)
+        session.ready()
+
+        tree = session.send(control("b"), stop=lambda data: b".env" in data)
+        self.assertIn(b".env", tree)
+        self.assertIn(b"\x1b[?25h", session.send(control("b")))
+
+        panel = session.send(control("j"))
+        self.assertIn("Shell 1", plain(panel))
+        session.send(b"""printf '%s_%s\\n' SHORTCUT SHELL""")
+        session.send(control("j"))
+        session.send(b"draft " + control("s"))
+        session.assert_file(source, b"draft original")
+
+        session.send(control("j"))
+        command = session.send(b"\r", stop=lambda data: b"SHORTCUT_SHELL" in data)
+        self.assertIn(b"SHORTCUT_SHELL", command)
+
+        tree = session.send(control("b"), stop=lambda data: b".env" in data)
+        self.assertIn(b".env", tree)
+        session.send(control("b") + control("j"))
+        # Reopen the same shell and exit using ordinary Enter.
+        session.send(control("j") + b"exit\r")
+        session.send(control("j"))
+        self.finish(session)
+
+    def test_panel_grips_resize_from_titles_and_across_host_resize(self):
+        project = self.work / "project"
+        project.mkdir()
+        source = project / "xyz.txt"
+        text = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ\n"
+        source.write_bytes(text)
+        session = self.workspace(project)
+        self.assertIn(b"xyz.txt", session.read(stop=lambda data: b"xyz.txt" in data))
+        session.send(click(8, 3))
+
+        # Some terminals coalesce motion. The release still applies the final size.
+        session.send(mouse(0, 4, 1) + mouse(0, 16, 1, release=True))
+        session.send(click(41, 1) + b"!" + control("s"))
+        session.assert_file(source, b"!" + text)
+
+        # The divider still owns the gesture when the pointer leaves its column.
+        session.send(mouse(0, 36, 8) + mouse(32, 7, 8) + mouse(0, 7, 8, release=True))
+        session.send(click(21, 1) + b"?" + control("s"))
+        session.assert_file(source, b"?!" + text)
+
+        session.send(click(89, 0))
+        session.send(mouse(0, 3, 15) + mouse(32, 35, 13))
+        session.resize(120, 23)
+        session.read(timeout=0.25)
+        session.send(mouse(0, 50, 11, release=True))
+        command = b"""set -- $(stty size); printf 'SIZE_%s_%s\\n' "$1" "$2"\r"""
+        grown = session.send(command, stop=lambda data: b"SIZE_10_119" in data)
+        self.assertIn("SIZE_10_119", plain(grown))
+
+        # Release over the terminal grid should finish the resize.
+        session.send(mouse(0, 60, 10) + mouse(0, 60, 18, release=True))
+        shrunk = session.send(command, stop=lambda data: b"SIZE_3_119" in data)
+        self.assertIn("SIZE_3_119", plain(shrunk))
+        session.send(b"exit\r")
+        session.send(click(22, 1))
+        self.finish(session)
+
+    def test_panel_scrollbars_and_dotfiles(self):
+        project = self.work / "project"
+        config = project / ".cfg"
+        config.mkdir(parents=True)
+        (config / ".secret").touch()
+        (project / ".env").touch()
+        for index in range(70):
+            (project / f"row-{index:02}.txt").touch()
+        (project / "zz-bottom.txt").touch()
+        session = self.workspace(project)
+        tree = session.read(stop=lambda data: b".cfg" in data and b".env" in data)
+        self.assertIn(b".cfg", tree)
+        self.assertIn(b".env", tree)
+        self.assertIn(".secret", plain(session.send(click(8, 3))))
+        session.send(click(8, 3))
+
+        self.assertIn("zz-bottom.txt", plain(session.send(click(23, 20))))
+        drag = mouse(0, 23, 19) + mouse(32, 50, 1) + mouse(0, 50, 1, release=True)
+        self.assertIn(".cfg", plain(session.send(drag)))
+
+        session.send(click(89, 0))
+        command = b"""printf '%s-%s\\n' OLDEST ROW; i=1; while [ "$i" -le 70 ]; do printf 'TAIL-%02d\\n' "$i"; i=$((i+1)); done; printf '%s_%s\\n' LIVE PROMPT\r"""
+        output = session.send(command, stop=lambda data: b"LIVE_PROMPT" in data)
+        self.assertIn("LIVE_PROMPT", plain(output))
+        self.assertIn("OLDEST-ROW", plain(session.send(click(119, 16))))
+        drag = mouse(0, 119, 16) + mouse(32, 50, 21) + mouse(0, 50, 21, release=True)
+        self.assertIn("LIVE_PROMPT", plain(session.send(drag)))
+        session.send(F10 + b"\r")
+        self.assertIn("End running shells", plain(session.send(control("q"))))
+        os.write(session.fd, LEFT + b"\r")
+        code, output = session.wait()
+        self.assertEqual(code, 0, plain(output))
+
+    def test_workspace_tree_split_and_live_terminal(self):
+        project = self.work / "project"
+        source = project / "src"
+        source.mkdir(parents=True)
+        a, b = source / "a.txt", source / "b.txt"
+        a.write_text("alpha\n")
+        b.write_text("beta\n")
+        (source / "loop").symlink_to(project, target_is_directory=True)
+        (source / ".secret").touch()
+        os.mkfifo(source / "pipe")
+        session = self.workspace(project)
+        initial = plain(session.read(stop=lambda data: b"src" in data))
+        self.assertIn("project", initial)
+        tree = plain(session.send(click(8, 3)))
+        self.assertIn("a.txt", tree)
+        self.assertIn("b.txt", tree)
+        self.assertRegex(tree, r"↗ *loop")
+        self.assertIn(".secret", tree)
+        self.assertIn("regular", plain(session.send(click(8, 8))))
+        session.send(click(8, 5))
+        session.send(b"draft ")
+        session.send(click(8, 6))
+        drag = mouse(0, 40, 1) + mouse(32, 113, 6)
+        self.assertIn("Split right", plain(session.send(drag)))
+        session.send(mouse(0, 113, 6, release=True))
+        session.resize(1, 1)
+        session.read(timeout=0.15)
+        session.resize(120, 22)
+        session.read(stop=lambda data: b"b.txt" in data)
+        session.send(click(77, 2) + b"R" + control("s"))
+        session.assert_file(b, b"Rbeta\n")
+        session.send(click(29, 2) + control("s"))
+        session.assert_file(a, b"draft alpha\n")
+        session.send(click(8, 6))
+        session.send(click(77, 2) + b"S" + control("s"))
+        session.assert_file(b, b"SRbeta\n")
+
+        self.assertIn("Shell 1", plain(session.send(click(89, 0))))
+        command = b"""test -t 0 && test -f src/a.txt && set -- $(stty size) && printf 'SIZE_%s_%s\\n' "$1" "$2"\r"""
+        output = session.send(command, stop=lambda data: b"SIZE_5_119" in data)
+        self.assertIn("SIZE_5_119", plain(output))
+        session.send(b'sleep 1; printf "%s-%s\\n" HIDDEN DONE\r')
+        session.send(click(89, 0))
+        session.send(click(29, 2) + b"Z" + control("s"))
+        session.assert_file(a, b"Zdraft alpha\n")
+        time.sleep(1)
+        self.assertIn("HIDDEN-DONE", plain(session.send(click(89, 0))))
+
+        # New shell starts in the same folder and leaves the first one available.
+        session.send(click(24, 15))
+        session.send(b'exit 7\r')
+        self.assertRegex(session.diagnosis(), r"· *exit *7")
+        session.send(click(15, 15) + b"\r")
+        session.send(b'sleep 30\r')
+        show = session.send(control("c") + b'printf "%s-%s\\n" CTRL C\r',
+                            stop=lambda data: b"CTRL-C" in data)
+        self.assertIn("CTRL-C", plain(show))
+        session.resize(132, 23)
+        output = session.send(b"""set -- $(stty size); printf 'SIZE_%s_%s\\n' "$1" "$2"\r""",
+                              stop=lambda data: b"SIZE_6_131" in data)
+        self.assertIn("SIZE_6_131", plain(output))
+        session.send(click(29, 2) + b"!")
+        self.assertIn("Save changes", plain(session.send(control("q"))))
+        self.assertIn("End running shells", plain(session.send(RIGHT + b"\r")))
+        session.send(b"\r")  # The safe default cancels quit.
+        session.send(control("s"))
+        self.assertIn("End running shells", plain(session.send(control("q"))))
+        os.write(session.fd, LEFT + b"\r")
+        code, output = session.wait()
+        self.assertEqual(code, 0, plain(output))
+        self.assertEqual(termios.tcgetattr(session.fd), session.original)
+
+    def test_workspace_folder_picker_refresh_and_failed_shell_start(self):
+        old = self.work / "old"
+        new = self.work / "new"
+        old.mkdir()
+        new.mkdir()
+        (old / "old-file").touch()
+        (new / ".secret-file").touch()
+        session = self.workspace(old)
+        self.assertIn(b"old-file", session.read(stop=lambda data: b"old-file" in data))
+        self.assertIn("Open folder", plain(session.send(click(9, 1))))
+        session.send(paste(str(new)) + b"\r")
+        (new / "external-file").touch()
+        self.assertIn("Refresh", plain(session.send(click(17, 1))))
+        session.send(DOWN + b"\r")
+        session.send(click(17, 1) + DOWN * 2 + b"\r")
+        session.send(click(8, 3) + b"seen" + control("s"))
+        session.assert_file(new / "external-file", b"seen")
+        session.send(click(17, 1) + DOWN * 2 + b"\r")
+        session.send(click(8, 3) + b"visible" + control("s"))
+        session.assert_file(new / ".secret-file", b"visible")
+        (new / ".secret-file").unlink()
+        (new / "external-file").unlink()
+        new.rmdir()
+        self.assertIn("Could not start shell", plain(session.send(click(89, 0))))
+        session.send(b"\x1b")
+        self.finish(session)
+
+    def test_workspace_terminal_emulates_full_screen_mouse_and_paste(self):
+        path = self.work / "notes.txt"
+        path.write_text("original")
+        script = self.work / "guest.py"
+        script.write_text(r"""import os
+import select
+import termios
+import time
+import tty
+from pathlib import Path
+
+before = termios.tcgetattr(0)
+tty.setraw(0)
+try:
+    seq = b"\x1b[?1049h\x1b[H\x1b[31m" + "界 FULL".encode()
+    os.write(1, seq + b"\x1b[0m\x1b[?1002h\x1b[?1006h\x1b[?2004h\x1b[6n\x1b]52;c;Z3Vlc3Q=\a")
+    data = b""
+    deadline = time.monotonic() + 5
+    while b"\x1b[201~" not in data and time.monotonic() < deadline:
+        if select.select([0], [], [], 0.15)[0]:
+            data += os.read(0, 4096)
+    Path("guest-input").write_bytes(data)
+finally:
+    os.write(1, b"\x1b[?1049l\x1b[?1002l\x1b[?1006l\x1b[?2004l")
+    termios.tcsetattr(0, termios.TCSANOW, before)
+""")
+        session = self.workspace(path)
+        session.ready()
+        session.send(click(89, 0))
+        output = session.send(b"python3 guest.py\r", stop=lambda data: b"FULL" in data)
+        self.assertIn("界", plain(output))
+        self.assertIn("FULL", plain(output))
+        self.assertNotIn(b"\x1b]52;", output)
+        session.send(click(7, 17) + paste("α\nβ"))
+        result = self.work / "guest-input"
+        self.wait_until(result.is_file)
+        raw = result.read_bytes()
+        self.assertIn(b"\x1b[1;8R", raw)
+        self.assertIn(b"\x1b[<0;8;2M\x1b[<0;8;2m", raw)
+        self.assertIn(paste("α\nβ"), raw)
+
+        # The history extends past one screen and remains anchored as output arrives.
+        output = session.send(b"""i=1; while [ "$i" -le 70 ]; do printf 'HIST_%02d\\n' "$i"; i=$((i+1)); done\r""",
+                              stop=lambda data: b"HIST_70" in data)
+        self.assertIn("HIST_70", plain(output))
+        history = plain(session.send(mouse(64, 10, 17) * 5))
+        self.assertRegex(history, r"HIST_[56][0-9]")
+        session.send(F10 + b"\r")
+        session.send(b"Z" + control("s"))
+        session.assert_file(path, b"Zoriginal")
+        self.assertIn("End running shells", plain(session.send(control("q"))))
+        os.write(session.fd, LEFT + b"\r")
+        code, output = session.wait()
+        self.assertEqual(code, 0, plain(output))
+
+    def test_workspace_hangup_reaps_shell_pipeline_and_recovers_tabs(self):
+        first, second = self.work / "one.txt", self.work / "two.txt"
+        first.write_text("one")
+        second.write_text("two")
+        session = self.workspace(first, second, blocked_signals=(signal.SIGHUP,))
+        session.ready()
+        session.send(mouse(0, 16, 1) + mouse(32, 113, 6) + mouse(0, 113, 6, release=True))
+        session.send(click(4, 2) + b"A" + click(64, 2) + b"B")
+        session.send(click(89, 0))
+        session.send(b"""echo "$$" > shell.pid; sh -c 'trap "" HUP TERM; echo "$$" > job.pid; exec sleep 30' | cat\r""")
+        job, shell = self.work / "job.pid", self.work / "shell.pid"
+        self.wait_until(lambda: job.exists() and shell.exists() and job.stat().st_size and shell.stat().st_size)
+        pids = [int(path.read_text()) for path in (job, shell)]
+        self.assertTrue(all(process_running(pid) for pid in pids))
+        session.hangup()
+        self.assertEqual(session.exit_code_after_hangup(), 1)
+        self.wait_until(lambda: not any(process_running(pid) for pid in pids))
+        drafts = (self.work / "state").glob("*/recovery/draft-*.txt")
+        self.assertEqual(sorted(draft.read_text() for draft in drafts), ["Aone", "Btwo"])
 
     def test_update_check_runs_in_background_and_notices_once_a_day(self):
         # --update can replace only a copy in a writable folder.
